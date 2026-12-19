@@ -3,8 +3,11 @@ import {
   analyzeGitHubRepoTarget,
   buildRateLimitError,
   fetchWithRetry,
+  shouldSkipPath,
   type AnalyzeGitHubOptions,
 } from './fetch';
+import { resolveImportSpecifier } from './graph';
+import { detectLanguage } from './parse';
 import { analyzeSampleRepo } from './report';
 import { SAMPLE_PR_FIXTURE } from './sample';
 import { copyReportStores } from './sourceStore';
@@ -65,6 +68,7 @@ export interface PrMetadata {
   headBranch: string;
   headSha: string;
   headRepoFullName: string;
+  headRepoAccessible?: boolean;
   changedFilesCount: number;
   additions: number;
   deletions: number;
@@ -80,6 +84,8 @@ export interface PrChangedFileInput {
 
 export interface PrChangedFileReport extends PrChangedFileInput {
   inAnalyzedGraph: boolean;
+  mappedGraphPath: string | null;
+  deletedAtRisk: boolean;
   riskScore: number | null;
   riskLevel: RiskLevel | null;
   directDependentCount: number;
@@ -100,6 +106,9 @@ export interface PrBlastReport {
   pr: PrMetadata;
   changedFiles: PrChangedFileReport[];
   changedPathsInGraph: string[];
+  deletedFilesAtRisk: string[];
+  fetchedFilesCount: number;
+  isFilesTruncated: boolean;
   blastRadius: PrBlastDependent[];
   directAffectedCount: number;
   transitiveAffectedCount: number;
@@ -127,23 +136,77 @@ export function computePrBlastRadius(
     reverseAdj.get(edge.target)?.add(edge.source);
   }
 
+  // Detect any files in the analyzed snapshot whose unresolved local imports still point to a removed PR file
+  const removedPaths = new Set(
+    prFiles
+      .filter((f) => f.status === 'removed' && detectLanguage(f.path) !== null && !shouldSkipPath(f.path))
+      .map((f) => f.path)
+  );
+  const danglingImportersByRemoved = new Map<string, Set<string>>();
+  if (removedPaths.size > 0) {
+    for (const removedPath of removedPaths) {
+      danglingImportersByRemoved.set(removedPath, new Set());
+    }
+    for (const node of report.graph.nodes) {
+      if (node.unresolvedImports.length === 0) continue;
+      for (const spec of node.unresolvedImports) {
+        const { resolved } = resolveImportSpecifier(node.path, spec, removedPaths, node.language);
+        if (resolved && removedPaths.has(resolved)) {
+          danglingImportersByRemoved.get(resolved)?.add(node.path);
+          reverseAdj.get(resolved)?.add(node.path);
+        }
+      }
+    }
+  }
+
   const changedSet = new Set<string>();
+  const changedPathsInGraphSet = new Set<string>();
+  const deletedFilesAtRisk: string[] = [];
+
   const changedFiles: PrChangedFileReport[] = prFiles.map((file) => {
-    const inGraph = nodeMap.has(file.path);
-    if (inGraph) {
+    const mappedPath = nodeMap.has(file.path)
+      ? file.path
+      : file.status === 'renamed' && file.previousPath && nodeMap.has(file.previousPath)
+        ? file.previousPath
+        : null;
+
+    const inGraph = mappedPath !== null;
+    const isRemovedSource =
+      file.status === 'removed' && detectLanguage(file.path) !== null && !shouldSkipPath(file.path);
+
+    if (inGraph && mappedPath) {
+      changedSet.add(mappedPath);
+      changedPathsInGraphSet.add(mappedPath);
+    }
+
+    const danglingImporters = isRemovedSource
+      ? (danglingImportersByRemoved.get(file.path) ?? new Set<string>())
+      : new Set<string>();
+    if (danglingImporters.size > 0) {
+      // Seed removed file path into reverse-dependency BFS for broken importers
       changedSet.add(file.path);
     }
-    const risk = riskMap.get(file.path);
+    if (isRemovedSource) {
+      deletedFilesAtRisk.push(file.path);
+    }
+
+    const risk = mappedPath ? riskMap.get(mappedPath) : undefined;
+    const directDependentCount = inGraph && mappedPath
+      ? (reverseAdj.get(mappedPath)?.size ?? 0)
+      : danglingImporters.size;
+
     return {
       ...file,
       inAnalyzedGraph: inGraph,
+      mappedGraphPath: mappedPath,
+      deletedAtRisk: isRemovedSource,
       riskScore: risk ? risk.score : null,
       riskLevel: risk ? risk.level : null,
-      directDependentCount: inGraph ? (reverseAdj.get(file.path)?.size ?? 0) : 0,
+      directDependentCount,
     };
   });
 
-  // Multi-source BFS walking reverse dependencies from all changed files in graph
+  // Multi-source BFS walking reverse dependencies from all changed (and removed-with-importers) files
   const depthMap = new Map<string, number>();
   const triggerMap = new Map<string, Set<string>>();
   const queue: Array<{ path: string; depth: number; origin: string }> = [];
@@ -202,7 +265,7 @@ export function computePrBlastRadius(
   );
 
   const affectedAndChanged = new Set<string>([
-    ...changedSet,
+    ...changedPathsInGraphSet,
     ...blastRadius.map((b) => b.path),
   ]);
   const cyclesTouched = report.cycles.filter((c) =>
@@ -212,13 +275,17 @@ export function computePrBlastRadius(
   const directAffectedCount = blastRadius.filter((d) => d.hopDepth === 1).length;
   const transitiveAffectedCount = blastRadius.filter((d) => d.hopDepth > 1).length;
   const highRiskAffectedCount = blastRadius.filter((d) => d.riskLevel === 'high').length;
-  const changedPathsInGraph = Array.from(changedSet).sort();
+  const changedPathsInGraph = Array.from(changedPathsInGraphSet).sort();
+  const isFilesTruncated = pr.changedFilesCount > prFiles.length || prFiles.length >= 300 && pr.changedFilesCount > 300;
 
   const preliminary: Omit<PrBlastReport, 'shareSummaryMarkdown'> = {
     repoFullName: report.repo.fullName,
     pr,
     changedFiles,
     changedPathsInGraph,
+    deletedFilesAtRisk: deletedFilesAtRisk.sort(),
+    fetchedFilesCount: prFiles.length,
+    isFilesTruncated,
     blastRadius,
     directAffectedCount,
     transitiveAffectedCount,
@@ -233,6 +300,10 @@ export function computePrBlastRadius(
   };
 }
 
+function escapeMdLinkText(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]').replace(/\r?\n/g, ' ');
+}
+
 export function formatPrBlastMarkdown(
   blast: Omit<PrBlastReport, 'shareSummaryMarkdown'>,
   shareUrl?: string
@@ -240,13 +311,18 @@ export function formatPrBlastMarkdown(
   const { pr } = blast;
   const lines: string[] = [];
   lines.push(`### Repo X-Ray · PR #${pr.number} Blast Radius`);
-  lines.push(`**PR:** [${pr.title}](${pr.url}) (\`${pr.headBranch}\` → \`${pr.baseBranch}\`)`);
+  lines.push(`**PR:** [${escapeMdLinkText(pr.title)}](${pr.url}) (\`${pr.headBranch}\` → \`${pr.baseBranch}\`)`);
   lines.push('');
   lines.push(
-    `- **Changed files:** ${pr.changedFilesCount} (${blast.changedPathsInGraph.length} mapped in dependency graph)`
+    `- **Changed files:** ${pr.changedFilesCount} total PR ${pr.changedFilesCount === 1 ? 'file' : 'files'} (${blast.changedPathsInGraph.length} in code graph${blast.isFilesTruncated ? `; file list truncated to first ${blast.fetchedFilesCount}` : ''})`
   );
+  if (blast.deletedFilesAtRisk.length > 0) {
+    lines.push(
+      `- **Removed source files (dependents at risk):** ${blast.deletedFilesAtRisk.map((f) => `\`${f}\``).join(', ')}`
+    );
+  }
   lines.push(
-    `- **Blast radius:** **${blast.totalAffectedCount}** dependent files affected (${blast.directAffectedCount} direct · ${blast.transitiveAffectedCount} transitive · ${blast.highRiskAffectedCount} high-risk)`
+    `- **Blast radius:** **${blast.totalAffectedCount}** dependent ${blast.totalAffectedCount === 1 ? 'file' : 'files'} affected (${blast.directAffectedCount} direct · ${blast.transitiveAffectedCount} transitive · ${blast.highRiskAffectedCount} high-risk)`
   );
   lines.push(
     `- **Cycles touched:** ${blast.cyclesTouched.length === 0 ? 'None' : `${blast.cyclesTouched.length} (${blast.cyclesTouched.map((c) => c.id).join(', ')})`}`
@@ -449,6 +525,7 @@ export async function analyzeGitHubPr(
   const headParts = headFull && !meta.head.repo?.private ? headFull.split('/') : null;
   const useHeadRepo = Boolean(headParts && headParts.length === 2 && headParts[0] && headParts[1]);
 
+  let headRepoAccessible = false;
   let report: AnalysisReport;
   if (useHeadRepo) {
     try {
@@ -465,6 +542,7 @@ export async function analyzeGitHubPr(
           sourceKind: 'github-pr',
         }
       );
+      headRepoAccessible = true;
     } catch (err) {
       if (err instanceof AnalyzerError && err.code === 'NOT_FOUND_OR_PRIVATE') {
         report = await analyzeGitHubRepoTarget(
@@ -510,6 +588,7 @@ export async function analyzeGitHubPr(
     headBranch: meta.head.ref,
     headSha: meta.head.sha,
     headRepoFullName: headFull ?? `${target.owner}/${target.repo}`,
+    headRepoAccessible,
     changedFilesCount: meta.changed_files ?? collectedFiles.length,
     additions: meta.additions ?? collectedFiles.reduce((sum, f) => sum + f.additions, 0),
     deletions: meta.deletions ?? collectedFiles.reduce((sum, f) => sum + f.deletions, 0),

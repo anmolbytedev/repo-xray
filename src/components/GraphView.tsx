@@ -42,6 +42,7 @@ interface GraphViewProps {
   onChangePathTo: (path: string | null) => void;
   impactPaths: Set<string> | null;
   overlayHighlight?: GraphOverlayHighlight | null;
+  onToast?: (message: string, isError?: boolean) => void;
 }
 
 interface Camera {
@@ -76,6 +77,7 @@ export function GraphView({
   onChangePathTo,
   impactPaths,
   overlayHighlight = null,
+  onToast,
 }: GraphViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -218,11 +220,12 @@ export function GraphView({
       }
       const spanX = Math.max(120, maxX - minX);
       const spanY = Math.max(90, maxY - minY);
-      // Reserve pixel padding for 12px labels at edges while targeting ~85% width and ~80% height fill
-      const availW = Math.max(120, w * 0.91 - 32);
-      const availH = Math.max(100, h * 0.86 - 22);
+      // Reserve pixel padding for 12px labels at edges while targeting ~85% width and ~80% height fill on desktop
+      const isNarrow = w < 540;
+      const availW = isNarrow ? Math.max(120, w - 96) : Math.max(120, w * 0.91 - 32);
+      const availH = isNarrow ? Math.max(100, h - 84) : Math.max(100, h * 0.86 - 22);
       const zoom = Math.min(2.8, Math.max(0.2, Math.min(availW / spanX, availH / spanY)));
-      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + 4 / zoom, zoom };
+      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + (isNarrow ? 10 / zoom : 4 / zoom), zoom };
     },
     []
   );
@@ -334,7 +337,9 @@ export function GraphView({
         lineWidth = 1.55;
       }
 
-      if (hasPathOverlay) {
+      if (isFiltering && !matchesFilter) {
+        alpha = 0.05;
+      } else if (hasPathOverlay) {
         if (isOnShortestPath) {
           stroke = palette.accent;
           alpha = 1;
@@ -370,8 +375,6 @@ export function GraphView({
         } else {
           alpha = 0.08;
         }
-      } else if (!matchesFilter) {
-        alpha = 0.06;
       }
 
       const dx = t.x - s.x;
@@ -399,13 +402,14 @@ export function GraphView({
       ctx.stroke();
 
       const showArrow =
-        isOnShortestPath ||
-        isOnImpact ||
-        isActiveOut ||
-        isActiveIn ||
-        isCycleEdge ||
-        nodes.length <= 65 ||
-        cam.zoom >= 0.9;
+        (!isFiltering || matchesFilter) &&
+        (isOnShortestPath ||
+          isOnImpact ||
+          isActiveOut ||
+          isActiveIn ||
+          isCycleEdge ||
+          nodes.length <= 65 ||
+          cam.zoom >= 0.9);
       if (showArrow) {
         ctx.setLineDash([]);
         ctx.fillStyle = stroke;
@@ -441,8 +445,11 @@ export function GraphView({
       const isNeighbor = Boolean(outSet?.has(n.id) || inSet?.has(n.id));
       const matchesFilter = matchingPaths.has(n.id);
 
+      const filterHidden = isFiltering && !matchesFilter && !isSelected && !isHovered;
       let alpha = 1;
-      if (hasPathOverlay) {
+      if (filterHidden) {
+        alpha = 0.12;
+      } else if (hasPathOverlay) {
         if (!isOnPath && !isHovered) alpha = 0.14;
       } else if (hasImpactOverlay) {
         if (!isSelected && !isImpacted && !isHovered) alpha = 0.16;
@@ -450,8 +457,6 @@ export function GraphView({
         if (!isCustomPrimary && !isCustomSecondary && !isSelected && !isHovered) alpha = 0.14;
       } else if (activePath && !isSelected && !isHovered && !isNeighbor) {
         alpha = 0.2;
-      } else if (isFiltering && !matchesFilter && !isSelected && !isHovered) {
-        alpha = 0.14;
       }
 
       ctx.save();
@@ -467,7 +472,10 @@ export function GraphView({
         ctx.setLineDash([]);
       }
 
-      if (isSelected || isOnPath || isImpacted || isCustomPrimary || isCustomSecondary) {
+      if (
+        !filterHidden &&
+        (isSelected || isOnPath || isImpacted || isCustomPrimary || isCustomSecondary)
+      ) {
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.radius + (n.isCycleMember ? 8.5 : 4.5), 0, Math.PI * 2);
         ctx.strokeStyle = isCustomPrimary
@@ -541,7 +549,9 @@ export function GraphView({
       const matchesFilter = matchingPaths.has(n.id);
 
       let eligible = false;
-      if (labelMode === 'off') {
+      if (isFiltering && !matchesFilter && !isSelected && !isHovered) {
+        eligible = false;
+      } else if (labelMode === 'off') {
         eligible = isSelected || isHovered || isOnPath;
       } else if (labelMode === 'all') {
         eligible = !isFiltering || matchesFilter || isSelected || isHovered || isOnPath;
@@ -866,7 +876,16 @@ export function GraphView({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    onToast?.('Downloaded graph PNG snapshot');
   };
+
+  const isFilteringActive = filter !== 'all' || searchQuery.trim().length > 0;
+  const hasActiveOverlay = Boolean(
+    (shortestPath && shortestPath.length > 0) ||
+      (impactPaths && impactPaths.size > 0 && selectedPath) ||
+      (overlayHighlight &&
+        (overlayHighlight.primaryPaths.size > 0 || (overlayHighlight.secondaryPaths?.size ?? 0) > 0))
+  );
 
   const cycleCount = graph.nodes.filter((n) => n.isCycleMember).length;
   const highCount = riskScores.filter((r) => r.level === 'high').length;
@@ -1091,7 +1110,10 @@ export function GraphView({
             className="shadow-float absolute inset-y-0 left-0 z-20 flex w-64 max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--panel)] sm:static sm:shadow-none sm:shrink-0"
           >
             <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
-              <span className="tabular-nums">{filteredNodeList.length} matching files</span>
+              <span className="tabular-nums">
+                {filteredNodeList.length} matching{' '}
+                {filteredNodeList.length === 1 ? 'file' : 'files'}
+              </span>
               <button
                 type="button"
                 onClick={() => setListOpen(false)}
@@ -1196,6 +1218,19 @@ export function GraphView({
               <span className="ml-2 text-[var(--muted)]">
                 score {riskByPath.get(hoveredPath)?.score ?? 0}
               </span>
+            </div>
+          )}
+
+          {isFilteringActive && hasActiveOverlay && (
+            <div
+              role="status"
+              className="shadow-float pointer-events-none absolute bottom-3 left-3 rounded-md border border-[var(--accent)]/60 bg-[var(--panel)] px-2.5 py-1 text-xs text-[var(--text)]"
+            >
+              Filter active: narrowing overlay to{' '}
+              <span className="font-mono font-semibold text-[var(--accent)] tabular-nums">
+                {filteredNodeList.length}
+              </span>{' '}
+              matching {filteredNodeList.length === 1 ? 'file' : 'files'}
             </div>
           )}
 

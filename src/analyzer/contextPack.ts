@@ -42,9 +42,8 @@ const SECRET_RULES: SecretRule[] = [
   },
 ];
 
-function maskValue(raw: string): string {
-  if (raw.length <= 10) return '***';
-  return `${raw.slice(0, 5)}…${raw.slice(-4)}`;
+function maskValue(_raw: string): string {
+  return '••••••••';
 }
 
 export function scanFilesForSecrets(
@@ -100,6 +99,20 @@ function fenceLanguage(language: string): string {
   if (language === 'javascript') return 'js';
   if (language === 'python') return 'py';
   return '';
+}
+
+function makeSafeFence(body: string, lang = ''): { open: string; close: string } {
+  let maxRun = 2;
+  const runs = body.match(/`+/g);
+  if (runs) {
+    for (const run of runs) {
+      if (run.length > maxRun) {
+        maxRun = run.length;
+      }
+    }
+  }
+  const ticks = '`'.repeat(Math.max(3, maxRun + 1));
+  return { open: `${ticks}${lang}`, close: ticks };
 }
 
 export function buildAiContextPack(
@@ -197,9 +210,11 @@ export function buildAiContextPack(
   lines.push('');
 
   lines.push('## Analyzed File Tree');
-  lines.push('```text');
-  lines.push(buildCompactFileTree(report.graph.nodes.map((n) => n.path)));
-  lines.push('```');
+  const compactTree = buildCompactFileTree(report.graph.nodes.map((n) => n.path));
+  const treeFence = makeSafeFence(compactTree, 'text');
+  lines.push(treeFence.open);
+  lines.push(compactTree);
+  lines.push(treeFence.close);
   lines.push('');
 
   const includedFiles: string[] = [];
@@ -215,10 +230,12 @@ export function buildAiContextPack(
       if (body.length > maxCharsPerFile) {
         body = `${body.slice(0, maxCharsPerFile)}\n// ... [truncated after ${maxCharsPerFile.toLocaleString()} chars]`;
       }
+      const trimmedBody = body.trimEnd();
+      const fence = makeSafeFence(trimmedBody, lang);
       lines.push(`### \`${item.path}\``);
-      lines.push(`\`\`\`${lang}`);
-      lines.push(body.trimEnd());
-      lines.push('```');
+      lines.push(fence.open);
+      lines.push(trimmedBody);
+      lines.push(fence.close);
       lines.push('');
     }
   }

@@ -2,6 +2,14 @@ import type { AnalysisReport, SourceFile } from './types';
 
 const reportSourceStore = new WeakMap<AnalysisReport, Map<string, string>>();
 const reportPackageJsonStore = new WeakMap<AnalysisReport, string>();
+const reportAuxiliaryFilesStore = new WeakMap<AnalysisReport, Map<string, string>>();
+
+const AUXILIARY_AUDIT_FILE_RE =
+  /(?:^|\/)(?:(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$|\.(?:css|scss|sass|less)$/i;
+
+export function isAuxiliaryAuditFile(filePath: string): boolean {
+  return AUXILIARY_AUDIT_FILE_RE.test(filePath.replace(/\\/g, '/'));
+}
 
 export function registerReportSources(report: AnalysisReport, files: SourceFile[]): void {
   const map = new Map<string, string>();
@@ -13,6 +21,19 @@ export function registerReportSources(report: AnalysisReport, files: SourceFile[
 
 export function getReportSourceMap(report: AnalysisReport): Map<string, string> {
   return reportSourceStore.get(report) ?? new Map<string, string>();
+}
+
+export function registerReportAuxiliaryFiles(
+  report: AnalysisReport,
+  auxFiles?: Map<string, string> | null
+): void {
+  if (auxFiles && auxFiles.size > 0) {
+    reportAuxiliaryFilesStore.set(report, auxFiles);
+  }
+}
+
+export function getReportAuxiliaryFiles(report: AnalysisReport): Map<string, string> {
+  return reportAuxiliaryFilesStore.get(report) ?? new Map<string, string>();
 }
 
 export function registerReportPackageJson(report: AnalysisReport, rawPackageJson: string | null): void {
@@ -29,6 +50,10 @@ export function copyReportStores(source: AnalysisReport, target: AnalysisReport)
   const sources = reportSourceStore.get(source);
   if (sources) {
     reportSourceStore.set(target, sources);
+  }
+  const aux = reportAuxiliaryFilesStore.get(source);
+  if (aux) {
+    reportAuxiliaryFilesStore.set(target, aux);
   }
   const pkgJson = reportPackageJsonStore.get(source);
   if (pkgJson) {

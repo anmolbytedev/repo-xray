@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { detectLanguage } from './parse';
 import { buildAnalysisReport } from './report';
+import { isAuxiliaryAuditFile } from './sourceStore';
 import {
   AnalyzerError,
   MAX_ANALYZED_FILES,
@@ -552,10 +553,11 @@ export async function analyzeGitHubRepoTarget(
   const skipped: SkippedFileNote[] = [];
   const candidates: Array<{ path: string; sizeBytes: number; language: SupportedLanguage }> = [];
 
-  // Capture optional root package.json for dependency & vulnerability auditing
+  // Capture optional root package.json and auxiliary CSS/config files for Knip-lite & OSV auditing
   const hasRootPackageJson = blobs.some(
     (b) => b.path === 'package.json' && (b.size ?? 0) <= MAX_FILE_SIZE_BYTES
   );
+  const auxiliaryCandidates: string[] = [];
 
   for (const blob of blobs) {
     const skipReason = shouldSkipPath(blob.path);
@@ -564,13 +566,20 @@ export async function analyzeGitHubRepoTarget(
       continue;
     }
 
+    const sizeBytes = blob.size ?? 0;
     const language = detectLanguage(blob.path);
     if (!language) {
+      if (
+        isAuxiliaryAuditFile(blob.path) &&
+        sizeBytes <= MAX_FILE_SIZE_BYTES &&
+        auxiliaryCandidates.length < 30
+      ) {
+        auxiliaryCandidates.push(blob.path);
+      }
       skipped.push({ path: blob.path, reason: 'Unsupported file extension' });
       continue;
     }
 
-    const sizeBytes = blob.size ?? 0;
     if (sizeBytes > MAX_FILE_SIZE_BYTES) {
       skipped.push({
         path: blob.path,
@@ -714,6 +723,34 @@ export async function analyzeGitHubRepoTarget(
     }
   }
 
+  const auxiliaryFiles = new Map<string, string>();
+  if (auxiliaryCandidates.length > 0) {
+    await runBoundedPool(
+      auxiliaryCandidates,
+      MAX_PARALLEL_REQUESTS,
+      async (auxPath) => {
+        const rawAuxUrl = `https://raw.githubusercontent.com/${encodeURIComponent(meta.owner.login)}/${encodeURIComponent(meta.name)}/${encodePathSegments(branch)}/${encodePathSegments(auxPath)}`;
+        try {
+          const res = await fetchWithRetry(rawAuxUrl, {
+            signal,
+            retries: 0,
+            hasToken: false,
+            isApi: false,
+          });
+          if (res.ok) {
+            const txt = await res.text();
+            if (txt.length <= MAX_FILE_SIZE_BYTES * 2) {
+              auxiliaryFiles.set(auxPath, txt);
+            }
+          }
+        } catch (err) {
+          if (err instanceof AnalyzerError && err.code === 'ABORTED') throw err;
+        }
+      },
+      signal
+    );
+  }
+
   onProgress?.({
     phase: 'analyzing',
     message: `Parsing imports and computing dependency graph for ${sourceFiles.length} files...`,
@@ -729,6 +766,7 @@ export async function analyzeGitHubRepoTarget(
     notices,
     isPartial,
     packageJson,
+    auxiliaryFiles,
   });
 
   onProgress?.({

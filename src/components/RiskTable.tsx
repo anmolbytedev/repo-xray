@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Flame, Loader2, Search } from 'lucide-react';
-import type { HotspotScore, RepoChurnData } from '../analyzer/churn';
+import {
+  AUTHENTICATED_CHURN_LIMIT,
+  UNAUTHENTICATED_CHURN_LIMIT,
+  type HotspotScore,
+  type RepoChurnData,
+} from '../analyzer/churn';
 import type { FileMetrics, RiskScore } from '../analyzer/types';
 import { dirPrefix, riskLabel, riskTextClass, shortFileName } from '../lib/format';
 
@@ -18,6 +23,8 @@ interface RiskTableProps {
   churnError: string | null;
   onLoadChurn: (forceRefresh?: boolean) => void;
   isLocal?: boolean;
+  hasToken?: boolean;
+  churnDisabledReason?: string | null;
 }
 
 export function RiskTable({
@@ -31,11 +38,14 @@ export function RiskTable({
   churnError,
   onLoadChurn,
   isLocal = false,
+  hasToken = false,
+  churnDisabledReason = null,
 }: RiskTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>('score');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [query, setQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | 'high' | 'medium'>('all');
+  const [confirmUnauthChurn, setConfirmUnauthChurn] = useState(false);
 
   const nodeByPath = useMemo(
     () => new Map(nodes.map((n) => [n.path, n])),
@@ -128,11 +138,18 @@ export function RiskTable({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isLocal && (
+          {!isLocal && !churnDisabledReason && (
             <button
               type="button"
               disabled={churnLoading}
-              onClick={() => onLoadChurn(Boolean(churnData))}
+              onClick={() => {
+                if (!hasToken && !churnData) {
+                  setConfirmUnauthChurn((prev) => !prev);
+                } else {
+                  setConfirmUnauthChurn(false);
+                  onLoadChurn(Boolean(churnData));
+                }
+              }}
               className={`inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-60 sm:h-8 ${
                 churnData
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -149,7 +166,9 @@ export function RiskTable({
                   ? 'Sampling commits...'
                   : churnData
                     ? 'Refresh git churn'
-                    : 'Load git churn (~100 commits)'}
+                    : hasToken
+                      ? `Load git churn (~${AUTHENTICATED_CHURN_LIMIT} commits)`
+                      : `Load git churn (${UNAUTHENTICATED_CHURN_LIMIT} commits)`}
               </span>
             </button>
           )}
@@ -223,10 +242,12 @@ export function RiskTable({
           </span>
         </div>
 
-        {(churnData || churnError) && (
+        {(churnData || churnError || churnDisabledReason) && (
           <div className="text-xs">
             {churnError ? (
               <span className="text-[var(--risk-med)]">{churnError}</span>
+            ) : churnDisabledReason ? (
+              <span className="text-[var(--muted)]">{churnDisabledReason}</span>
             ) : churnData ? (
               <span
                 className={
@@ -239,6 +260,42 @@ export function RiskTable({
           </div>
         )}
       </div>
+
+      {confirmUnauthChurn && !hasToken && !churnData && !churnDisabledReason && (
+        <div
+          role="region"
+          aria-label="GitHub unauthenticated churn quota warning"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--risk-med-soft)] px-4 py-2.5 text-xs"
+        >
+          <p className="max-w-3xl text-[var(--text)]">
+            Sampling commit history without a token uses up to{' '}
+            <span className="font-mono font-semibold">
+              {UNAUTHENTICATED_CHURN_LIMIT + 1} of your 60/hr
+            </span>{' '}
+            unauthenticated GitHub API requests (capped at {UNAUTHENTICATED_CHURN_LIMIT} commits). Add
+            a session token in the top bar for up to {AUTHENTICATED_CHURN_LIMIT} commits.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmUnauthChurn(false)}
+              className="h-8 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--text)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmUnauthChurn(false);
+                onLoadChurn(false);
+              }}
+              className="h-8 rounded-md bg-[var(--btn-primary-bg)] px-3 text-xs font-semibold text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)]"
+            >
+              Sample {UNAUTHENTICATED_CHURN_LIMIT} commits
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="max-h-[460px] overflow-auto">
         <table className="w-full min-w-[540px] border-collapse text-left text-xs">

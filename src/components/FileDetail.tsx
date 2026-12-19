@@ -264,7 +264,9 @@ export function FileDetail({
                   >
                     <span className="truncate font-mono text-[var(--text)]">{dep.path}</span>
                     <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                      <span className="text-[var(--muted)]">{dep.depth}h · </span>
+                      <span className="text-[var(--muted)]">
+                        {dep.depth} {dep.depth === 1 ? 'hop' : 'hops'} ·{' '}
+                      </span>
                       <span className={riskTextClass(dep.riskLevel)}>{dep.riskScore}</span>
                     </span>
                   </button>

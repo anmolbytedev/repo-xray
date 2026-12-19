@@ -120,9 +120,13 @@ export function computeHotspotScores(
   return result;
 }
 
+export const UNAUTHENTICATED_CHURN_LIMIT = 15;
+export const AUTHENTICATED_CHURN_LIMIT = 100;
+
 export interface FetchChurnOptions {
   token?: string;
   signal?: AbortSignal;
+  limit?: number;
   onProgress?: (sampled: number, total: number) => void;
 }
 
@@ -166,9 +170,13 @@ export async function fetchRepoChurn(
   branch: string,
   options: FetchChurnOptions = {}
 ): Promise<RepoChurnData> {
-  const { token, signal, onProgress } = options;
+  const { token, signal, limit, onProgress } = options;
   const trimmedToken = token?.trim() ?? '';
   const hasToken = trimmedToken.length > 0;
+  const maxCommits = Math.min(
+    AUTHENTICATED_CHURN_LIMIT,
+    Math.max(1, limit ?? (hasToken ? AUTHENTICATED_CHURN_LIMIT : UNAUTHENTICATED_CHURN_LIMIT))
+  );
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
   };
@@ -177,7 +185,7 @@ export async function fetchRepoChurn(
   }
 
   const fullName = `${owner}/${repo}`;
-  const commitsUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=100`;
+  const commitsUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=${maxCommits}`;
   const listRes = await fetchJsonWithTimeout(commitsUrl, headers, signal);
 
   if (
@@ -323,7 +331,9 @@ export async function fetchRepoChurn(
 
   const note = hitRateLimit
     ? `Sampled from ${commitsSampled} of ${commits.length} recent commits (paused early to respect GitHub rate limit)`
-    : `Sampled from last ${commitsSampled} commits`;
+    : !hasToken
+      ? `Sampled from last ${commitsSampled} ${commitsSampled === 1 ? 'commit' : 'commits'} (unauthenticated cap: ${UNAUTHENTICATED_CHURN_LIMIT}; add a token for up to ${AUTHENTICATED_CHURN_LIMIT})`
+      : `Sampled from last ${commitsSampled} ${commitsSampled === 1 ? 'commit' : 'commits'}`;
 
   return {
     repoFullName: fullName,

@@ -1,7 +1,11 @@
 import { buildDependencyGraph } from './graph';
 import { computeRiskScores } from './risk';
 import { getSampleShopFiles, SAMPLE_PACKAGE_JSON, SAMPLE_REPO_INFO } from './sample';
-import { registerReportPackageJson, registerReportSources } from './sourceStore';
+import {
+  registerReportAuxiliaryFiles,
+  registerReportPackageJson,
+  registerReportSources,
+} from './sourceStore';
 import {
   RISK_WEIGHTS,
   type AnalysisReport,
@@ -21,6 +25,7 @@ export interface BuildReportInput {
   isPartial: boolean;
   analyzedAt?: string;
   packageJson?: string | null;
+  auxiliaryFiles?: Map<string, string>;
 }
 
 export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
@@ -80,8 +85,13 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
   const notices = [...input.notices];
   const parseNotes = graph.nodes.filter((n) => n.parseNote !== null);
   if (parseNotes.length > 0) {
+    const previewNames = parseNotes
+      .slice(0, 5)
+      .map((n) => n.path)
+      .join(', ');
+    const extra = parseNotes.length > 5 ? `, and ${parseNotes.length - 5} more` : '';
     notices.push(
-      `${parseNotes.length} file${parseNotes.length === 1 ? '' : 's'} had parse warnings and used best-effort metrics.`
+      `${parseNotes.length} ${parseNotes.length === 1 ? 'file' : 'files'} had parse warnings and used best-effort metrics (${previewNames}${extra}).`
     );
   }
 
@@ -102,6 +112,7 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
   };
   registerReportSources(report, input.files);
   registerReportPackageJson(report, input.packageJson ?? null);
+  registerReportAuxiliaryFiles(report, input.auxiliaryFiles);
   return report;
 }
 

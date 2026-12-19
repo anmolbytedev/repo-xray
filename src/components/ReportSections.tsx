@@ -417,8 +417,8 @@ export function MethodologySection() {
       <p className="mt-3 border-t border-[var(--border)] pt-3 text-xs leading-relaxed text-[var(--muted)]">
         Limitations: Static lexical parsing skips computed dynamic imports, custom tsconfig aliases
         other than <span className="font-mono">@/</span>, files over 200 KB, and repositories capped
-        at 400 files. Optional churn hotspots sample up to 100 recent commits; runtime test
-        coverage is not included.
+        at 400 files. Optional churn hotspots sample 15 recent commits unauthenticated (or up to 100
+        with a session token); runtime test coverage is not included.
       </p>
     </section>
   );

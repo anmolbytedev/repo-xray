@@ -7,7 +7,9 @@ import {
   buildAnalysisReport,
   buildSamplePrBlastReport,
   checkOsvVulnerabilities,
+  computePrBlastRadius,
   evaluateBoundaryPresets,
+  formatPrBlastMarkdown,
   parseBoundaryRulesParam,
   parseDeclaredSemver,
   parseGitHubInput,
@@ -73,6 +75,97 @@ describe('Phase 3 analyzers', () => {
     expect(prBlast.shareSummaryMarkdown).toContain('cycle-1');
   });
 
+  it('handles >300 truncated PRs, removed dangling imports, renamed files, and escapes PR title markdown', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/consumer.ts',
+        language: 'typescript',
+        sizeBytes: 120,
+        content: `import { goneFn } from './removed-module';\nimport { newThing } from './new-name';\nexport const run = () => goneFn() + newThing();`,
+      },
+      {
+        path: 'src/new-name.ts',
+        language: 'typescript',
+        sizeBytes: 80,
+        content: `export const newThing = () => 1;`,
+      },
+    ];
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'demo',
+        fullName: 'acme/demo',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/demo',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 2,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+    });
+
+    const prFiles = [
+      { path: 'src/removed-module.ts', status: 'removed' as const, additions: 0, deletions: 25 },
+      {
+        path: 'src/renamed-in-pr.ts',
+        previousPath: 'src/new-name.ts',
+        status: 'renamed' as const,
+        additions: 1,
+        deletions: 1,
+      },
+      ...Array.from({ length: 298 }, (_, i) => ({
+        path: `docs/note-${i}.md`,
+        status: 'modified' as const,
+        additions: 1,
+        deletions: 0,
+      })),
+    ];
+
+    const blast = computePrBlastRadius(
+      report,
+      {
+        number: 77,
+        title: 'Fix [edge] case] & cleanup',
+        url: 'https://github.com/acme/demo/pull/77',
+        state: 'open',
+        author: 'dev',
+        baseBranch: 'main',
+        headBranch: 'fix/cleanup',
+        headSha: 'abc1234',
+        headRepoFullName: 'acme/demo',
+        changedFilesCount: 340,
+        additions: 10,
+        deletions: 30,
+      },
+      prFiles
+    );
+
+    expect(blast.isFilesTruncated).toBe(true);
+    expect(blast.fetchedFilesCount).toBe(300);
+    expect(blast.deletedFilesAtRisk).toContain('src/removed-module.ts');
+    const removedEntry = blast.changedFiles.find((f) => f.path === 'src/removed-module.ts');
+    expect(removedEntry?.deletedAtRisk).toBe(true);
+    expect(removedEntry?.directDependentCount).toBe(1);
+    expect(blast.blastRadius.some((d) => d.path === 'src/consumer.ts')).toBe(true);
+
+    const renamedEntry = blast.changedFiles.find((f) => f.path === 'src/renamed-in-pr.ts');
+    expect(renamedEntry?.inAnalyzedGraph).toBe(true);
+    expect(renamedEntry?.mappedGraphPath).toBe('src/new-name.ts');
+
+    const md = formatPrBlastMarkdown(blast);
+    expect(md).toContain('Fix \\[edge\\] case\\] & cleanup');
+    expect(md).toContain('file list truncated to first 300');
+  });
+
   it('audits unused exports and unused/unlisted package.json dependencies (Knip-lite)', () => {
     const files: SourceFile[] = [
       {
@@ -91,11 +184,18 @@ describe('Phase 3 analyzers', () => {
 
     const pkgJson = JSON.stringify({
       name: 'demo-app',
+      scripts: {
+        lint: 'eslint src',
+      },
       dependencies: {
         axios: '^1.7.0',
+        tailwindcss: '^4.0.0',
       },
       devDependencies: {
         vitest: '^2.0.0',
+        autoprefixer: '^10.4.0',
+        '@vitejs/plugin-react': '^4.3.0',
+        eslint: '^9.0.0',
       },
     });
 
@@ -120,12 +220,26 @@ describe('Phase 3 analyzers', () => {
       notices: [],
       isPartial: false,
       packageJson: pkgJson,
+      auxiliaryFiles: new Map([
+        ['src/index.css', `@import "tailwindcss";\n`],
+        ['vite.config.ts', `import react from '@vitejs/plugin-react';\nexport default { plugins: [react()] };\n`],
+        ['postcss.config.cjs', `module.exports = { plugins: { autoprefixer: {} } };\n`],
+      ]),
     });
 
     const audit = analyzeKnipLite(report);
     expect(audit.unusedExports.map((e) => e.symbol)).toEqual(['unusedHelper', 'DeadConfig']);
     expect(audit.unusedDependencies.map((d) => d.name)).toEqual(['axios']);
+    expect(audit.unusedDevDependencies.map((d) => d.name)).toEqual([]);
     expect(audit.unlistedPackages.map((p) => p.name)).toEqual(['chalk']);
+    const tailwindItem = audit.declaredDependencies.find((d) => d.name === 'tailwindcss');
+    const viteReactItem = audit.declaredDependencies.find((d) => d.name === '@vitejs/plugin-react');
+    const eslintItem = audit.declaredDependencies.find((d) => d.name === 'eslint');
+    const autoprefixerItem = audit.declaredDependencies.find((d) => d.name === 'autoprefixer');
+    expect(tailwindItem?.usageReason).toBe('css');
+    expect(viteReactItem?.usageReason).toBe('config');
+    expect(autoprefixerItem?.usageReason).toBe('config');
+    expect(eslintItem?.usageReason).toBe('scripts');
     expect(audit.heuristicNotes.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -202,15 +316,16 @@ describe('Phase 3 analyzers', () => {
     expect(boundaries.violations.length).toBe(3);
   });
 
-  it('analyzes local zip archives and folder entries cleanly with zip-slip protection', async () => {
+  it('analyzes local zip archives and folder entries cleanly with zip-slip protection and CSS audit files', async () => {
     expect(sanitizeRelativePath('../etc/passwd')).toBeNull();
     expect(sanitizeRelativePath('src/../../secret.ts')).toBeNull();
     expect(sanitizeRelativePath('/src/index.ts')).toBe('src/index.ts');
 
     const zipBytes = zipSync({
       'my-repo-main/package.json': strToU8(
-        JSON.stringify({ name: 'my-repo', dependencies: { zod: '^3.23.0' } })
+        JSON.stringify({ name: 'my-repo', dependencies: { zod: '^3.23.0', tailwindcss: '^4.0.0' } })
       ),
+      'my-repo-main/src/index.css': strToU8(`@import "tailwindcss";\n`),
       'my-repo-main/src/index.ts': strToU8(
         `import { z } from 'zod';\nimport { helper } from './helper';\nexport const run = () => z.string().parse(helper());`
       ),
@@ -225,6 +340,9 @@ describe('Phase 3 analyzers', () => {
     expect(zipReport.summary.analyzedFiles).toBe(2);
     expect(zipReport.notices[0]).toContain('private code never leaves your machine');
     expect(zipReport.graph.externalPackages).toEqual([{ name: 'zod', count: 1 }]);
+    const zipAudit = analyzeKnipLite(zipReport);
+    expect(zipAudit.unusedDependencies).toEqual([]);
+    expect(zipAudit.declaredDependencies.find((d) => d.name === 'tailwindcss')?.usageReason).toBe('css');
 
     const folderReport = await analyzeLocalEntries(
       [
@@ -239,6 +357,49 @@ describe('Phase 3 analyzers', () => {
     );
     expect(folderReport.repo.sourceKind).toBe('local-folder');
     expect(folderReport.summary.languages.python).toBe(1);
+  });
+
+  it('names affected files in parse-warning notices when files have parse notes', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/broken_comment.ts',
+        language: 'typescript',
+        sizeBytes: 60,
+        content: `import { a } from './a';\nconst x = ((((((((1;\nfunction broken() { { { {\n`,
+      },
+      {
+        path: 'src/a.ts',
+        language: 'typescript',
+        sizeBytes: 40,
+        content: `export const a = () => 1;\n`,
+      },
+    ];
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'warn-app',
+        fullName: 'acme/warn-app',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/warn-app',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 1,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+    });
+
+    const parseNotice = report.notices.find((n) => n.includes('parse warning'));
+    expect(parseNotice).toBeDefined();
+    expect(parseNotice).toContain('src/broken_comment.ts');
   });
 
   it('checks OSV.dev vulnerabilities and fails silently when offline', async () => {
@@ -298,3 +459,4 @@ describe('Phase 3 analyzers', () => {
     expect(offlineResult.vulnerabilitiesByPackage).toEqual({});
   });
 });
+

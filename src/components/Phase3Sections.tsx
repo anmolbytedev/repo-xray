@@ -16,7 +16,7 @@ import {
   type BoundaryReport,
 } from '../analyzer/boundaries';
 import type { KnipLiteReport } from '../analyzer/knip';
-import type { OsvAuditResult } from '../analyzer/osv';
+import { buildOsvBatchQueries, type OsvAuditResult } from '../analyzer/osv';
 import { formatPrBlastMarkdown, type PrBlastReport } from '../analyzer/pr';
 import type { RiskLevel } from '../analyzer/types';
 
@@ -38,6 +38,7 @@ interface PrBlastSectionProps {
   onAnalyzePr: (rawInput: string) => void;
   onLoadSamplePr: () => void;
   onSelectFile: (path: string) => void;
+  onToast: (message: string, isError?: boolean) => void;
 }
 
 export function PrBlastSection({
@@ -52,6 +53,7 @@ export function PrBlastSection({
   onAnalyzePr,
   onLoadSamplePr,
   onSelectFile,
+  onToast,
 }: PrBlastSectionProps) {
   const [prInput, setPrInput] = useState('');
   const [copiedSummary, setCopiedSummary] = useState(false);
@@ -83,8 +85,9 @@ export function PrBlastSection({
       await navigator.clipboard.writeText(md);
       setCopiedSummary(true);
       setTimeout(() => setCopiedSummary(false), 1800);
+      onToast('Copied PR blast summary');
     } catch {
-      // Fallback ignored safely
+      onToast('Clipboard access failed — unable to copy PR summary.', true);
     }
   };
 
@@ -244,12 +247,46 @@ export function PrBlastSection({
             </div>
           </div>
 
+          {prBlast.isFilesTruncated && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-[var(--risk-med)]/60 bg-[var(--risk-med-soft)] px-3.5 py-2.5 text-xs text-[var(--text)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--risk-med)]" aria-hidden="true" />
+              <span>
+                PR file list truncated: GitHub returns at most {prBlast.fetchedFilesCount} changed
+                files (this PR modifies {prBlast.pr.changedFilesCount} total files). Dependents of
+                files beyond the first {prBlast.fetchedFilesCount} are excluded.
+              </span>
+            </div>
+          )}
+
+          {prBlast.deletedFilesAtRisk.length > 0 && (
+            <div
+              role="note"
+              className="flex items-start gap-2 rounded-md border border-[var(--risk-high)]/50 bg-[var(--risk-high-soft)] px-3.5 py-2.5 text-xs text-[var(--text)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--risk-high)]" aria-hidden="true" />
+              <span>
+                {prBlast.deletedFilesAtRisk.length} removed source{' '}
+                {prBlast.deletedFilesAtRisk.length === 1 ? 'file' : 'files'} marked{' '}
+                <span className="font-mono font-semibold text-[var(--risk-high)]">
+                  deleted — dependents at risk
+                </span>
+                . Any remaining unresolved imports or base-branch callers should be verified.
+              </span>
+            </div>
+          )}
+
           {/* Metrics Row */}
           <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-[var(--border)] bg-[var(--border)] sm:grid-cols-5">
             <div className="bg-[var(--bg)] px-3.5 py-2.5">
-              <dt className="text-xs text-[var(--muted)]">Changed files</dt>
+              <dt className="text-xs text-[var(--muted)]">PR changed files</dt>
               <dd className="mt-0.5 font-mono text-base font-semibold text-[var(--text)] tabular-nums">
                 {prBlast.pr.changedFilesCount}
+                <span className="ml-1.5 font-sans text-[11px] font-normal text-[var(--muted)]">
+                  ({prBlast.changedPathsInGraph.length} in graph)
+                </span>
               </dd>
             </div>
             <div className="bg-[var(--bg)] px-3.5 py-2.5">
@@ -355,31 +392,54 @@ export function PrBlastSection({
                     PR changed files
                   </h4>
                   <span className="font-mono text-xs text-[var(--muted)] tabular-nums">
-                    {prBlast.changedFiles.length} files
+                    {prBlast.changedPathsInGraph.length} in graph / {prBlast.pr.changedFilesCount}{' '}
+                    total{prBlast.isFilesTruncated ? ` (${prBlast.changedFiles.length} shown)` : ''}
                   </span>
                 </div>
                 <ul className="mt-2 divide-y divide-[var(--border)]">
                   {prBlast.changedFiles.map((file) => (
                     <li key={file.path} className="flex items-center justify-between gap-2 py-2 text-xs">
                       <div className="min-w-0">
-                        {file.inAnalyzedGraph ? (
+                        {file.inAnalyzedGraph && file.mappedGraphPath ? (
                           <button
                             type="button"
-                            onClick={() => onSelectFile(file.path)}
+                            onClick={() => onSelectFile(file.mappedGraphPath!)}
                             className="truncate font-mono text-[var(--accent)] underline decoration-[var(--border-strong)] underline-offset-4 hover:decoration-[var(--accent)]"
                           >
                             {file.path}
                           </button>
                         ) : (
-                          <span className="truncate font-mono text-[var(--muted)]">
+                          <span
+                            className={`truncate font-mono ${
+                              file.deletedAtRisk ? 'text-[var(--risk-high)]' : 'text-[var(--muted)]'
+                            }`}
+                          >
                             {file.path}
                           </span>
                         )}
                         <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                          {file.status} · +{file.additions}/-{file.deletions}
-                          {file.inAnalyzedGraph
-                            ? ` · ${file.directDependentCount} direct importers`
-                            : ' · outside analyzed code graph'}
+                          {file.status}
+                          {file.status === 'renamed' && file.previousPath
+                            ? ` (from ${file.previousPath})`
+                            : ''}{' '}
+                          · +{file.additions}/-{file.deletions}
+                          {file.deletedAtRisk ? (
+                            <span className="font-medium text-[var(--risk-high)]">
+                              {' '}
+                              · deleted — dependents at risk
+                              {file.directDependentCount > 0
+                                ? ` (${file.directDependentCount} broken ${
+                                    file.directDependentCount === 1 ? 'importer' : 'importers'
+                                  })`
+                                : ''}
+                            </span>
+                          ) : file.inAnalyzedGraph ? (
+                            ` · ${file.directDependentCount} direct ${
+                              file.directDependentCount === 1 ? 'importer' : 'importers'
+                            }`
+                          ) : (
+                            ' · outside analyzed code graph'
+                          )}
                         </div>
                       </div>
                       {file.riskScore !== null && file.riskLevel !== null && (
@@ -444,6 +504,8 @@ interface AuditAndVulnsSectionProps {
   knip: KnipLiteReport;
   osv: OsvAuditResult | null;
   osvLoading: boolean;
+  isLocal: boolean;
+  onRunOsvCheck: () => void;
   onSelectFile: (path: string) => void;
 }
 
@@ -451,11 +513,14 @@ export function AuditAndVulnsSection({
   knip,
   osv,
   osvLoading,
+  isLocal,
+  onRunOsvCheck,
   onSelectFile,
 }: AuditAndVulnsSectionProps) {
   const runtimeDeps = knip.declaredDependencies.filter((d) => d.section === 'dependencies');
   const devDeps = knip.declaredDependencies.filter((d) => d.section === 'devDependencies');
   const vulnMap = osv?.status === 'checked' ? osv.vulnerabilitiesByPackage : {};
+  const osvQueryList = buildOsvBatchQueries(knip.declaredDependencies);
 
   return (
     <div className="space-y-6">
@@ -497,8 +562,55 @@ export function AuditAndVulnsSection({
                 OSV: {osv.vulnerablePackageCount} vulnerable / {osv.checkedCount} checked
               </span>
             )}
+            {!osvLoading && isLocal && !osv && (
+              <span className="font-sans text-[var(--accent)]">Local privacy mode: OSV not queried</span>
+            )}
           </div>
         </div>
+
+        {isLocal && knip.packageManifestFound && !osv && (
+          <div
+            role="region"
+            aria-label="Local repository OSV vulnerability check opt-in"
+            className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-strong)] bg-[var(--bg)] p-3.5 text-xs"
+          >
+            <div className="max-w-3xl space-y-1">
+              <p className="font-medium text-[var(--text)]">
+                Private code stays offline — OSV.dev lookup is disabled automatically for local workspaces.
+              </p>
+              <p className="text-[var(--muted)]">
+                Nothing has been sent. Clicking the button sends only{' '}
+                <span className="font-mono text-[var(--text)]">
+                  {osvQueryList.length} package@version
+                </span>{' '}
+                {osvQueryList.length === 1 ? 'pair' : 'pairs'} from{' '}
+                <span className="font-mono">package.json</span> to{' '}
+                <span className="font-mono">https://api.osv.dev/v1/querybatch</span> — no file paths,
+                repository names, or source code leave your machine.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={osvLoading || osvQueryList.length === 0}
+              onClick={onRunOsvCheck}
+              className="h-9 shrink-0 rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 text-xs font-semibold text-[var(--accent)] transition-colors duration-150 hover:bg-[var(--raised)] disabled:cursor-not-allowed disabled:opacity-50 sm:h-8"
+            >
+              {osvLoading
+                ? 'Checking OSV.dev...'
+                : osvQueryList.length === 0
+                  ? 'No concrete semver deps'
+                  : 'Check declared versions on OSV.dev'}
+            </button>
+          </div>
+        )}
+
+        {knip.packageManifestFound && (!isLocal || osv !== null) && (
+          <p className="mt-2.5 text-[11px] text-[var(--muted)]">
+            OSV caveat: checked against declared minimum version in{' '}
+            <span className="font-mono">package.json</span>; lockfile not read — may already be
+            patched.
+          </p>
+        )}
 
         {!knip.packageManifestFound ? (
           <p className="py-4 text-xs text-[var(--muted)]">
@@ -526,7 +638,8 @@ export function AuditAndVulnsSection({
                 <ul className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
                   {[...runtimeDeps, ...devDeps].map((dep) => {
                     const vulnInfo = vulnMap[dep.name];
-                    const isUnused = dep.importCount === 0 && !dep.isLikelyTooling;
+                    const isUnused =
+                      dep.importCount === 0 && !dep.usageReason && !dep.isLikelyTooling;
                     return (
                       <li key={`${dep.section}:${dep.name}`} className="py-2 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -543,16 +656,22 @@ export function AuditAndVulnsSection({
                           </div>
 
                           <div className="flex items-center gap-2.5 font-mono text-xs tabular-nums">
-                            {isUnused ? (
-                              <span className="text-[var(--risk-med)]">
-                                0 imports (heuristic unused)
-                              </span>
-                            ) : dep.isLikelyTooling && dep.importCount === 0 ? (
-                              <span className="text-[var(--muted)]">tooling/CLI</span>
-                            ) : (
+                            {dep.importCount > 0 ? (
                               <span className="text-[var(--risk-low)]">
                                 {dep.importCount} import{dep.importCount === 1 ? '' : 's'}
                               </span>
+                            ) : dep.usageReason === 'css' ? (
+                              <span className="text-[var(--risk-low)]">used in CSS</span>
+                            ) : dep.usageReason === 'config' ? (
+                              <span className="text-[var(--risk-low)]">used in config</span>
+                            ) : dep.usageReason === 'scripts' ? (
+                              <span className="text-[var(--risk-low)]">used in scripts</span>
+                            ) : isUnused ? (
+                              <span className="text-[var(--risk-med)]">
+                                0 imports (heuristic unused)
+                              </span>
+                            ) : (
+                              <span className="text-[var(--muted)]">tooling/CLI</span>
                             )}
                           </div>
                         </div>
@@ -686,6 +805,7 @@ interface BoundariesSectionProps {
   highlightInGraph: boolean;
   onToggleHighlight: () => void;
   onSelectFile: (path: string) => void;
+  onToast: (message: string, isError?: boolean) => void;
 }
 
 export function BoundariesSection({
@@ -695,6 +815,7 @@ export function BoundariesSection({
   highlightInGraph,
   onToggleHighlight,
   onSelectFile,
+  onToast,
 }: BoundariesSectionProps) {
   const [copiedRuleLink, setCopiedRuleLink] = useState(false);
 
@@ -703,8 +824,9 @@ export function BoundariesSection({
       await navigator.clipboard.writeText(window.location.href);
       setCopiedRuleLink(true);
       setTimeout(() => setCopiedRuleLink(false), 1800);
+      onToast('Copied boundary rule URL');
     } catch {
-      // Ignore clipboard failures safely
+      onToast('Clipboard access failed — copy the URL from the address bar.', true);
     }
   };
 

@@ -24,9 +24,10 @@ import { downloadTextFile, safeFilename } from '../lib/storage';
 interface ExportsDialogProps {
   report: AnalysisReport;
   onClose: () => void;
+  onToast: (message: string, isError?: boolean) => void;
 }
 
-export function ExportsDialog({ report, onClose }: ExportsDialogProps) {
+export function ExportsDialog({ report, onClose, onToast }: ExportsDialogProps) {
   const [copiedId, setCopiedId] = useState<'md-badge' | 'svg-badge' | 'mermaid' | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -58,8 +59,15 @@ export function ExportsDialog({ report, onClose }: ExportsDialogProps) {
       await navigator.clipboard.writeText(value);
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1800);
+      onToast(
+        id === 'md-badge'
+          ? 'Copied badge Markdown'
+          : id === 'svg-badge'
+            ? 'Copied badge SVG'
+            : 'Copied Mermaid diagram'
+      );
     } catch {
-      // Fallback ignored safely
+      onToast('Clipboard access failed — please copy manually from the preview.', true);
     }
   };
 
@@ -156,13 +164,14 @@ export function ExportsDialog({ report, onClose }: ExportsDialogProps) {
 
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   downloadTextFile(
                     safeFilename(report.repo.fullName, 'svg'),
                     badgeSvg,
                     'image/svg+xml;charset=utf-8'
-                  )
-                }
+                  );
+                  onToast('Downloaded health badge SVG');
+                }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--raised)] sm:h-8"
               >
                 <Download className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
@@ -202,13 +211,14 @@ export function ExportsDialog({ report, onClose }: ExportsDialogProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     downloadTextFile(
                       safeFilename(report.repo.fullName, 'mmd'),
                       mermaidCode,
                       'text/plain;charset=utf-8'
-                    )
-                  }
+                    );
+                    onToast('Downloaded Mermaid diagram (.mmd)');
+                  }}
                   className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--raised)] sm:h-8"
                 >
                   <Download className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
@@ -230,9 +240,10 @@ export function ExportsDialog({ report, onClose }: ExportsDialogProps) {
 interface AiContextDialogProps {
   report: AnalysisReport;
   onClose: () => void;
+  onToast: (message: string, isError?: boolean) => void;
 }
 
-export function AiContextDialog({ report, onClose }: AiContextDialogProps) {
+export function AiContextDialog({ report, onClose, onToast }: AiContextDialogProps) {
   const [maxFiles, setMaxFiles] = useState(8);
   const [includeSources, setIncludeSources] = useState(true);
   const [redactSecrets, setRedactSecrets] = useState(true);
@@ -268,8 +279,9 @@ export function AiContextDialog({ report, onClose }: AiContextDialogProps) {
       await navigator.clipboard.writeText(pack.text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
+      onToast('Copied AI context pack');
     } catch {
-      // Fallback ignored safely
+      onToast('Clipboard access failed — download the .md pack instead.', true);
     }
   };
 
@@ -417,13 +429,14 @@ export function AiContextDialog({ report, onClose }: AiContextDialogProps) {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
                 downloadTextFile(
                   safeFilename(`${report.repo.fullName}-ai-pack`, 'md'),
                   pack.text,
                   'text/markdown;charset=utf-8'
-                )
-              }
+                );
+                onToast('Downloaded AI context pack (.md)');
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--panel)] px-3 text-xs font-medium text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--raised)] sm:h-8"
             >
               <FileText className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />

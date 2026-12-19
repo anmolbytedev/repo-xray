@@ -60,6 +60,7 @@ interface ReportWorkspaceProps {
   onShareLink: (report: AnalysisReport) => void;
   onExportJson: (report: AnalysisReport) => void;
   onExportMarkdown: (report: AnalysisReport) => void;
+  onToast: (message: string, isError?: boolean) => void;
   copiedShare: boolean;
 }
 
@@ -78,6 +79,7 @@ export function ReportWorkspace({
   onShareLink,
   onExportJson,
   onExportMarkdown,
+  onToast,
   copiedShare,
 }: ReportWorkspaceProps) {
   const isLocal =
@@ -99,27 +101,71 @@ export function ReportWorkspace({
 
   const [osvResult, setOsvResult] = useState<OsvAuditResult | null>(null);
   const [osvLoading, setOsvLoading] = useState(false);
+  const osvAbortRef = useRef<AbortController | null>(null);
+
+  const churnTarget = useMemo(() => {
+    if (isLocal || report.repo.isSample) return null;
+    if (prBlast) {
+      if (prBlast.pr.headRepoAccessible === false) {
+        return {
+          owner: null,
+          repo: null,
+          branch: null,
+          disabledReason:
+            'Git churn disabled for this PR — its fork repository or branch is unavailable.',
+        };
+      }
+      const parts = prBlast.pr.headRepoFullName.split('/');
+      if (parts.length === 2 && parts[0] && parts[1]) {
+        return {
+          owner: parts[0],
+          repo: parts[1],
+          branch: prBlast.pr.headBranch,
+          disabledReason: null,
+        };
+      }
+      return {
+        owner: null,
+        repo: null,
+        branch: null,
+        disabledReason: 'Git churn disabled for this PR — head repository metadata unavailable.',
+      };
+    }
+    return {
+      owner: report.repo.owner,
+      repo: report.repo.name,
+      branch: report.repo.analyzedBranch,
+      disabledReason: null,
+    };
+  }, [isLocal, prBlast, report.repo]);
 
   // Reset per-report interactive overlays & load cached/sample churn when report changes
   useEffect(() => {
     churnAbortRef.current?.abort();
     churnAbortRef.current = null;
+    osvAbortRef.current?.abort();
+    osvAbortRef.current = null;
     setPathFrom(null);
     setPathTo(null);
     setHighlightImpact(false);
     setHighlightBoundariesInGraph(false);
     setChurnLoading(false);
     setChurnError(null);
+    setOsvResult(null);
+    setOsvLoading(false);
 
     if (report.repo.isSample) {
       setChurnData(SAMPLE_CHURN_DATA);
-    } else if (!isLocal) {
-      const cached = loadCachedChurn(report.repo.fullName, report.repo.analyzedBranch);
+    } else if (churnTarget?.owner && churnTarget.repo && churnTarget.branch) {
+      const cached = loadCachedChurn(
+        `${churnTarget.owner}/${churnTarget.repo}`,
+        churnTarget.branch
+      );
       setChurnData(cached);
     } else {
       setChurnData(null);
     }
-  }, [report, isLocal]);
+  }, [report, churnTarget]);
 
   useEffect(() => {
     if (prBlast) {
@@ -138,6 +184,7 @@ export function ReportWorkspace({
   useEffect(() => {
     return () => {
       churnAbortRef.current?.abort();
+      osvAbortRef.current?.abort();
     };
   }, []);
 
@@ -147,15 +194,16 @@ export function ReportWorkspace({
     [report.graph, boundaryRules]
   );
 
-  // Query OSV.dev public API asynchronously for declared dependencies (silent offline failure)
+  // Query OSV.dev automatically ONLY for public GitHub / sample reports — NEVER automatically for local folders/zips
   useEffect(() => {
-    if (knipReport.declaredDependencies.length === 0) {
+    if (isLocal || knipReport.declaredDependencies.length === 0) {
       setOsvResult(null);
       setOsvLoading(false);
       return;
     }
 
     const controller = new AbortController();
+    osvAbortRef.current = controller;
     setOsvLoading(true);
 
     void checkOsvVulnerabilities(knipReport.declaredDependencies, controller.signal).then(
@@ -169,6 +217,22 @@ export function ReportWorkspace({
     return () => {
       controller.abort();
     };
+  }, [knipReport, isLocal]);
+
+  const handleRunLocalOsvCheck = useCallback(() => {
+    if (knipReport.declaredDependencies.length === 0) return;
+    osvAbortRef.current?.abort();
+    const controller = new AbortController();
+    osvAbortRef.current = controller;
+    setOsvLoading(true);
+
+    void checkOsvVulnerabilities(knipReport.declaredDependencies, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        setOsvResult(result);
+        setOsvLoading(false);
+      }
+    );
   }, [knipReport]);
 
   const handleLoadChurn = useCallback(
@@ -178,9 +242,13 @@ export function ReportWorkspace({
         setChurnData(SAMPLE_CHURN_DATA);
         return;
       }
+      if (!churnTarget?.owner || !churnTarget.repo || !churnTarget.branch) {
+        return;
+      }
 
+      const targetFullName = `${churnTarget.owner}/${churnTarget.repo}`;
       if (!forceRefresh) {
-        const cached = loadCachedChurn(report.repo.fullName, report.repo.analyzedBranch);
+        const cached = loadCachedChurn(targetFullName, churnTarget.branch);
         if (cached) {
           setChurnData(cached);
           setChurnError(null);
@@ -196,9 +264,9 @@ export function ReportWorkspace({
 
       try {
         const data = await fetchRepoChurn(
-          report.repo.owner,
-          report.repo.name,
-          report.repo.analyzedBranch,
+          churnTarget.owner,
+          churnTarget.repo,
+          churnTarget.branch,
           {
             token: sessionToken || undefined,
             signal: controller.signal,
@@ -220,7 +288,7 @@ export function ReportWorkspace({
         }
       }
     },
-    [isLocal, report.repo, sessionToken]
+    [churnTarget, isLocal, report.repo.isSample, sessionToken]
   );
 
   const hotspotScores = useMemo(
@@ -396,25 +464,34 @@ export function ReportWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isLocal && (
-            <button
-              type="button"
-              onClick={() => onShareLink(report)}
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--panel)] px-3 text-xs font-medium text-[var(--text)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--raised)] sm:h-8"
-            >
-              {copiedShare ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                  Copied link
-                </>
-              ) : (
-                <>
-                  <Link2 className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
-                  Share link
-                </>
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isLocal}
+            onClick={() => onShareLink(report)}
+            title={
+              isLocal
+                ? 'Local workspaces stay in your browser and cannot be shared via URL'
+                : 'Copy shareable analysis URL'
+            }
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--panel)] px-3 text-xs font-medium text-[var(--text)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--raised)] disabled:cursor-not-allowed disabled:opacity-55 sm:h-8"
+          >
+            {isLocal ? (
+              <>
+                <Link2 className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
+                Local only
+              </>
+            ) : copiedShare ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                Copied link
+              </>
+            ) : (
+              <>
+                <Link2 className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
+                Share link
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -469,12 +546,18 @@ export function ReportWorkspace({
               <span className="font-medium text-[var(--text)]">{prBlast.pr.title}</span>
             </div>
             <p className="mt-1 font-mono text-xs text-[var(--muted)] tabular-nums">
-              {prBlast.changedPathsInGraph.length} changed files →{' '}
+              {prBlast.pr.changedFilesCount} PR{' '}
+              {prBlast.pr.changedFilesCount === 1 ? 'file' : 'files'} (
+              {prBlast.changedPathsInGraph.length} in code graph) →{' '}
               <span className="font-semibold text-[var(--text)]">
-                {prBlast.totalAffectedCount} affected dependents
+                {prBlast.totalAffectedCount} affected{' '}
+                {prBlast.totalAffectedCount === 1 ? 'dependent' : 'dependents'}
               </span>{' '}
               ({prBlast.directAffectedCount} direct · {prBlast.transitiveAffectedCount} transitive ·{' '}
               {prBlast.cyclesTouched.length} {prBlast.cyclesTouched.length === 1 ? 'cycle' : 'cycles'} touched)
+              {prBlast.deletedFilesAtRisk.length > 0 &&
+                ` · ${prBlast.deletedFilesAtRisk.length} deleted at risk`}
+              {prBlast.isFilesTruncated && ` · truncated at ${prBlast.fetchedFilesCount}`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -543,6 +626,7 @@ export function ReportWorkspace({
           onChangePathTo={setPathTo}
           impactPaths={impactPaths}
           overlayHighlight={overlayHighlight}
+          onToast={onToast}
         />
         {activeFile && (
           <div className="lg:h-full lg:max-h-[618px]">
@@ -630,6 +714,7 @@ export function ReportWorkspace({
               onAnalyzePr={onAnalyzePr}
               onLoadSamplePr={onLoadSamplePr}
               onSelectFile={handleSelectAndScrollToGraph}
+              onToast={onToast}
             />
           )}
           {activeTab === 'riskiest' && (
@@ -644,6 +729,8 @@ export function ReportWorkspace({
               churnError={churnError}
               onLoadChurn={(force) => void handleLoadChurn(force)}
               isLocal={isLocal}
+              hasToken={Boolean(sessionToken.trim())}
+              churnDisabledReason={churnTarget?.disabledReason ?? null}
             />
           )}
           {activeTab === 'audit' && (
@@ -651,6 +738,8 @@ export function ReportWorkspace({
               knip={knipReport}
               osv={osvResult}
               osvLoading={osvLoading}
+              isLocal={isLocal}
+              onRunOsvCheck={handleRunLocalOsvCheck}
               onSelectFile={handleSelectAndScrollToGraph}
             />
           )}
@@ -665,6 +754,7 @@ export function ReportWorkspace({
                 setHighlightBoundariesInGraph((prev) => !prev);
               }}
               onSelectFile={handleSelectAndScrollToGraph}
+              onToast={onToast}
             />
           )}
           {activeTab === 'reading-order' && (
@@ -687,10 +777,18 @@ export function ReportWorkspace({
       </section>
 
       {exportsModalOpen && (
-        <ExportsDialog report={report} onClose={() => setExportsModalOpen(false)} />
+        <ExportsDialog
+          report={report}
+          onClose={() => setExportsModalOpen(false)}
+          onToast={onToast}
+        />
       )}
       {aiPackModalOpen && (
-        <AiContextDialog report={report} onClose={() => setAiPackModalOpen(false)} />
+        <AiContextDialog
+          report={report}
+          onClose={() => setAiPackModalOpen(false)}
+          onToast={onToast}
+        />
       )}
     </main>
   );

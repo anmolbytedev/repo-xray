@@ -27,7 +27,13 @@ export {
   generateMermaidDiagram,
 } from './exports';
 export { scanFilesForSecrets, redactSecretContent, buildAiContextPack } from './contextPack';
-export { computeHotspotScores, fetchRepoChurn, SAMPLE_CHURN_DATA } from './churn';
+export {
+  computeHotspotScores,
+  fetchRepoChurn,
+  SAMPLE_CHURN_DATA,
+  UNAUTHENTICATED_CHURN_LIMIT,
+  AUTHENTICATED_CHURN_LIMIT,
+} from './churn';
 export { getReportSourceMap, getReportPackageJson } from './sourceStore';
 export { parseGitHubPrUrl, parseGitHubInput } from './url';
 export {

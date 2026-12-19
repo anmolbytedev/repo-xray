@@ -53,13 +53,18 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
     }
     const spanX = Math.max(120, maxX - minX);
     const spanY = Math.max(100, maxY - minY);
-    const availW = Math.max(100, size.width * 0.86 - 36);
-    const availH = Math.max(90, size.height * 0.8 - 28);
+    // Reserve generous horizontal & bottom label margins so edge labels never clip
+    const horizPad = size.width < 420 ? 52 : 66;
+    const topPad = 18;
+    const bottomPad = 34;
+    const availW = Math.max(80, size.width - horizPad * 2);
+    const availH = Math.max(80, size.height - topPad - bottomPad);
     const zoom = Math.min(
-      1.85,
+      1.65,
       Math.max(0.32, Math.min(availW / spanX, availH / spanY))
     );
-    return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 + 5 / zoom, zoom };
+    const verticalOffset = (bottomPad - topPad) / (2 * zoom);
+    return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 + verticalOffset, zoom };
   }, [layout.nodes, size]);
 
   useEffect(() => {
@@ -194,16 +199,17 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       if (!pt) continue;
       const isHovered = hoveredPath === n.id;
       const label = shortFileName(n.id);
-      const ly = pt.sy + pt.r + (n.isCycleMember ? 6 : 4);
+      const ly = Math.min(h - 17, pt.sy + pt.r + (n.isCycleMember ? 6 : 4));
       const tw = ctx.measureText(label).width;
+      const clampedX = Math.min(w - tw / 2 - 6, Math.max(tw / 2 + 6, pt.sx));
       ctx.fillStyle = palette.labelBg;
-      ctx.fillRect(pt.sx - tw / 2 - 4, ly - 1, tw + 8, 15);
+      ctx.fillRect(clampedX - tw / 2 - 4, ly - 1, tw + 8, 15);
       ctx.fillStyle = isHovered
         ? palette.accent
         : n.isCycleMember
           ? palette.accent
           : palette.labelText;
-      ctx.fillText(label, pt.sx, ly);
+      ctx.fillText(label, clampedX, ly);
     }
 
     ctx.restore();

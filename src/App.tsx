@@ -83,8 +83,23 @@ export default function App() {
     return parseBoundaryRulesParam(params.get('rules'));
   });
 
+  const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
+  const analysisGenRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
   const initialQueryHandledRef = useRef(false);
+
+  const showToast = useCallback((message: string, isError = false) => {
+    setToast({ message, isError });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2800);
+  }, []);
 
   useEffect(() => {
     applyTheme(theme);
@@ -94,11 +109,14 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const cancelActiveAnalysis = useCallback(() => {
+  const cancelActiveAnalysis = useCallback((): number => {
+    analysisGenRef.current += 1;
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
     }
+    setPrLoading(false);
+    return analysisGenRef.current;
   }, []);
 
   const handleToggleBoundaryRule = useCallback((rule: BoundaryPresetId) => {
@@ -111,11 +129,12 @@ export default function App() {
 
   const runSampleAnalysis = useCallback(
     async (focusPath?: string) => {
-      cancelActiveAnalysis();
+      const gen = cancelActiveAnalysis();
       setHasInputError(false);
       setPrError(null);
       setRepoInput('sample/sample-shop');
       const { analyzeSampleRepo } = await import('./analyzer/report');
+      if (gen !== analysisGenRef.current) return;
       const report = analyzeSampleRepo();
       setHistory(saveHistoryEntry(report));
       // Do NOT auto-select or dim nodes on report load unless explicitly clicked from preview
@@ -127,11 +146,12 @@ export default function App() {
   );
 
   const runSamplePrAnalysis = useCallback(async () => {
-    cancelActiveAnalysis();
+    const gen = cancelActiveAnalysis();
     setHasInputError(false);
     setPrError(null);
     setRepoInput('sample/sample-shop#42');
     const { buildSamplePrBlastReport } = await import('./analyzer/pr');
+    if (gen !== analysisGenRef.current) return;
     const { report, prBlast } = buildSamplePrBlastReport();
     setHistory(saveHistoryEntry(report));
     setSelectedPath(null);
@@ -152,15 +172,17 @@ export default function App() {
         return;
       }
 
-      cancelActiveAnalysis();
+      const gen = cancelActiveAnalysis();
       setSelectedPath(null);
       setPrError(null);
 
       let parsedInput;
       try {
         const { parseGitHubInput } = await import('./analyzer/url');
+        if (gen !== analysisGenRef.current) return;
         parsedInput = parseGitHubInput(trimmed);
       } catch (err) {
+        if (gen !== analysisGenRef.current) return;
         const analyzerError =
           err instanceof AnalyzerError
             ? err
@@ -191,16 +213,17 @@ export default function App() {
 
         try {
           const { analyzeGitHubPr } = await import('./analyzer/pr');
+          if (gen !== analysisGenRef.current || controller.signal.aborted) return;
           const { report, prBlast } = await analyzeGitHubPr(parsedInput.target, {
             token: sessionToken || undefined,
             signal: controller.signal,
             onProgress: (progress) => {
-              if (controller.signal.aborted) return;
+              if (gen !== analysisGenRef.current || controller.signal.aborted) return;
               setView({ status: 'loading', repoLabel: prSlug, progress });
             },
           });
 
-          if (controller.signal.aborted) return;
+          if (gen !== analysisGenRef.current || controller.signal.aborted) return;
           abortRef.current = null;
           setPrLoading(false);
           setHistory(saveHistoryEntry(report));
@@ -208,6 +231,7 @@ export default function App() {
           setView({ status: 'ready', report, prBlast });
           updateShareQueryParams({ prParam: prSlug });
         } catch (err) {
+          if (gen !== analysisGenRef.current) return;
           setPrLoading(false);
           if (err instanceof AnalyzerError && err.code === 'ABORTED') {
             abortRef.current = null;
@@ -242,16 +266,17 @@ export default function App() {
 
       try {
         const { analyzeGitHubRepoTarget } = await import('./analyzer/fetch');
+        if (gen !== analysisGenRef.current || controller.signal.aborted) return;
         const report = await analyzeGitHubRepoTarget(parsedInput.target, {
           token: sessionToken || undefined,
           signal: controller.signal,
           onProgress: (progress) => {
-            if (controller.signal.aborted) return;
+            if (gen !== analysisGenRef.current || controller.signal.aborted) return;
             setView({ status: 'loading', repoLabel: normalizedSlug, progress });
           },
         });
 
-        if (controller.signal.aborted) return;
+        if (gen !== analysisGenRef.current || controller.signal.aborted) return;
         abortRef.current = null;
         setHistory(saveHistoryEntry(report));
         // Do NOT auto-select or dim nodes on initial load
@@ -264,6 +289,7 @@ export default function App() {
               : report.repo.fullName,
         });
       } catch (err) {
+        if (gen !== analysisGenRef.current) return;
         if (err instanceof AnalyzerError && err.code === 'ABORTED') {
           abortRef.current = null;
           updateShareQueryParams({ repoParam: null, prParam: null });
@@ -287,7 +313,7 @@ export default function App() {
 
   const handleAnalyzeZipFile = useCallback(
     async (file: File) => {
-      cancelActiveAnalysis();
+      const gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
       setPrError(null);
@@ -300,11 +326,14 @@ export default function App() {
       });
       try {
         const buffer = await file.arrayBuffer();
+        if (gen !== analysisGenRef.current) return;
         const { analyzeZipArrayBuffer } = await import('./analyzer/local');
         const report = await analyzeZipArrayBuffer(buffer, file.name);
+        if (gen !== analysisGenRef.current) return;
         setSelectedPath(null);
         setView({ status: 'ready', report, prBlast: null });
       } catch (err) {
+        if (gen !== analysisGenRef.current) return;
         const analyzerError =
           err instanceof AnalyzerError
             ? err
@@ -319,6 +348,7 @@ export default function App() {
   );
 
   const handlePickLocalFolder = useCallback(async () => {
+    let gen: number | null = null;
     try {
       const picker = (
         window as unknown as {
@@ -332,7 +362,7 @@ export default function App() {
       if (!picker) return;
 
       const handle = await picker({ mode: 'read' });
-      cancelActiveAnalysis();
+      gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
       setPrError(null);
@@ -347,13 +377,17 @@ export default function App() {
       const { collectEntriesFromDirectoryHandle, analyzeLocalEntries } = await import(
         './analyzer/local'
       );
+      if (gen !== analysisGenRef.current) return;
       const entries = await collectEntriesFromDirectoryHandle(handle);
+      if (gen !== analysisGenRef.current) return;
       const report = await analyzeLocalEntries(entries, handle.name, 'local-folder');
+      if (gen !== analysisGenRef.current) return;
       setView({ status: 'ready', report, prBlast: null });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
+      if (gen !== null && gen !== analysisGenRef.current) return;
       const analyzerError =
         err instanceof AnalyzerError
           ? err
@@ -367,7 +401,7 @@ export default function App() {
 
   const handleSelectFolderFiles = useCallback(
     async (files: FileList) => {
-      cancelActiveAnalysis();
+      const gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
       setPrError(null);
@@ -379,11 +413,15 @@ export default function App() {
       });
       try {
         const { collectEntriesFromFileList, analyzeLocalEntries } = await import('./analyzer/local');
+        if (gen !== analysisGenRef.current) return;
         const { entries, rootName } = await collectEntriesFromFileList(files);
+        if (gen !== analysisGenRef.current) return;
         setRepoInput(`local/${rootName}`);
         const report = await analyzeLocalEntries(entries, rootName, 'local-folder');
+        if (gen !== analysisGenRef.current) return;
         setView({ status: 'ready', report, prBlast: null });
       } catch (err) {
+        if (gen !== analysisGenRef.current) return;
         const analyzerError =
           err instanceof AnalyzerError
             ? err
@@ -416,7 +454,7 @@ export default function App() {
       const entry = firstItem?.webkitGetAsEntry?.();
 
       if (entry && entry.isDirectory) {
-        cancelActiveAnalysis();
+        const gen = cancelActiveAnalysis();
         setHasInputError(false);
         setSelectedPath(null);
         setPrError(null);
@@ -431,10 +469,14 @@ export default function App() {
           const { collectEntriesFromWebkitEntry, analyzeLocalEntries } = await import(
             './analyzer/local'
           );
+          if (gen !== analysisGenRef.current) return;
           const localEntries = await collectEntriesFromWebkitEntry(entry);
+          if (gen !== analysisGenRef.current) return;
           const report = await analyzeLocalEntries(localEntries, entry.name, 'local-folder');
+          if (gen !== analysisGenRef.current) return;
           setView({ status: 'ready', report, prBlast: null });
         } catch (err) {
+          if (gen !== analysisGenRef.current) return;
           const analyzerError =
             err instanceof AnalyzerError
               ? err
@@ -500,6 +542,9 @@ export default function App() {
   useEffect(() => {
     return () => {
       cancelActiveAnalysis();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
   }, [cancelActiveAnalysis]);
 
@@ -536,6 +581,7 @@ export default function App() {
       formatReportAsJson(report),
       'application/json;charset=utf-8'
     );
+    showToast('Downloaded JSON report');
   };
 
   const handleExportMarkdown = async (report: AnalysisReport) => {
@@ -545,9 +591,15 @@ export default function App() {
       formatReportAsMarkdown(report),
       'text/markdown;charset=utf-8'
     );
+    showToast('Downloaded Markdown report');
   };
 
   const handleCopyShareUrl = async (report: AnalysisReport) => {
+    if (report.repo.sourceKind === 'local-folder' || report.repo.sourceKind === 'local-zip') {
+      showToast('Local workspaces are offline-only and cannot be shared via link.', true);
+      return;
+    }
+
     const url = new URL(window.location.href);
     if (view.status === 'ready' && view.prBlast) {
       const prSlug = `${report.repo.fullName}#${view.prBlast.pr.number}`;
@@ -566,9 +618,9 @@ export default function App() {
       await navigator.clipboard.writeText(url.toString());
       setCopiedShare(true);
       setTimeout(() => setCopiedShare(false), 1800);
+      showToast('Copied share link');
     } catch {
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 1800);
+      showToast('Clipboard access failed — copy the URL from the address bar.', true);
     }
   };
 
@@ -666,11 +718,26 @@ export default function App() {
               onShareLink={(r) => void handleCopyShareUrl(r)}
               onExportJson={(r) => void handleExportJson(r)}
               onExportMarkdown={(r) => void handleExportMarkdown(r)}
+              onToast={showToast}
               copiedShare={copiedShare}
             />
           </Suspense>
         )}
       </div>
+
+      {toast && (
+        <div
+          role={toast.isError ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`shadow-float fixed right-4 bottom-4 z-50 max-w-sm rounded-md border px-3.5 py-2.5 text-xs font-medium ${
+            toast.isError
+              ? 'border-[var(--risk-high)] bg-[var(--panel)] text-[var(--risk-high)]'
+              : 'border-[var(--accent)] bg-[var(--panel)] text-[var(--text)]'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
 
       <footer className="border-t border-[var(--border)] px-4 py-4 text-xs text-[var(--muted)] sm:px-6">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2">

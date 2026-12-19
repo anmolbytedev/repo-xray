@@ -2,6 +2,7 @@ import { unzipSync } from 'fflate';
 import { shouldSkipPath } from './fetch';
 import { detectLanguage } from './parse';
 import { buildAnalysisReport } from './report';
+import { isAuxiliaryAuditFile } from './sourceStore';
 import {
   AnalyzerError,
   MAX_ANALYZED_FILES,
@@ -143,6 +144,7 @@ export async function analyzeLocalEntries(
 
   const skipped: SkippedFileNote[] = [];
   const candidates: Array<{ entry: LocalFileEntry; language: SupportedLanguage }> = [];
+  const auxiliaryEntries: LocalFileEntry[] = [];
   let packageJsonEntry: LocalFileEntry | null = null;
 
   for (const entry of entries) {
@@ -159,6 +161,13 @@ export async function analyzeLocalEntries(
 
     const language = detectLanguage(entry.path);
     if (!language) {
+      if (
+        isAuxiliaryAuditFile(entry.path) &&
+        entry.sizeBytes <= MAX_FILE_SIZE_BYTES &&
+        auxiliaryEntries.length < 40
+      ) {
+        auxiliaryEntries.push(entry);
+      }
       skipped.push({ path: entry.path, reason: 'Unsupported file extension' });
       continue;
     }
@@ -244,6 +253,18 @@ export async function analyzeLocalEntries(
     }
   }
 
+  const auxiliaryFiles = new Map<string, string>();
+  for (const aux of auxiliaryEntries) {
+    try {
+      const txt = await aux.readText();
+      if (txt.length <= MAX_FILE_SIZE_BYTES * 2) {
+        auxiliaryFiles.set(aux.path, txt);
+      }
+    } catch {
+      // Optional auxiliary audit file
+    }
+  }
+
   const repoInfo: RepoInfo = {
     owner: 'local',
     name: displayName,
@@ -268,6 +289,7 @@ export async function analyzeLocalEntries(
     notices,
     isPartial,
     packageJson,
+    auxiliaryFiles,
   });
 }
 
@@ -302,8 +324,9 @@ export async function analyzeZipArrayBuffer(
         }
         const lower = clean.toLowerCase();
         const isPkgJson = lower === 'package.json' || lower.endsWith('/package.json');
+        const isAux = isAuxiliaryAuditFile(clean) && shouldSkipPath(clean) === null;
         const isCode = detectLanguage(clean) !== null && shouldSkipPath(clean) === null;
-        if (!isPkgJson && !isCode) {
+        if (!isPkgJson && !isAux && !isCode) {
           return false;
         }
         if (file.originalSize > MAX_FILE_SIZE_BYTES) {

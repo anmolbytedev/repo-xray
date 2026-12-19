@@ -7,7 +7,11 @@ import {
   isTestFile,
   resolveImportSpecifier,
 } from './graph';
-import { getReportPackageJson, getReportSourceMap } from './sourceStore';
+import {
+  getReportAuxiliaryFiles,
+  getReportPackageJson,
+  getReportSourceMap,
+} from './sourceStore';
 import type { AnalysisReport } from './types';
 
 export interface ExportedSymbol {
@@ -23,6 +27,7 @@ export interface PackageDependencyItem {
   section: 'dependencies' | 'devDependencies';
   importCount: number;
   isLikelyTooling: boolean;
+  usageReason?: 'imports' | 'scripts' | 'css' | 'config' | null;
 }
 
 export interface KnipLiteReport {
@@ -39,6 +44,7 @@ export interface KnipLiteReport {
 
 const PackageJsonSchema = z.object({
   name: z.string().optional(),
+  scripts: z.record(z.string(), z.string()).optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
   devDependencies: z.record(z.string(), z.string()).optional(),
   peerDependencies: z.record(z.string(), z.string()).optional(),
@@ -53,6 +59,107 @@ const TOOLING_PATTERNS = [
 
 function isLikelyToolingPackage(name: string): boolean {
   return TOOLING_PATTERNS.some((re) => re.test(name));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractRootPackageName(specifier: string): string | null {
+  const clean = specifier.trim().replace(/^['"]|['"]$/g, '');
+  if (!clean || clean.startsWith('.') || clean.startsWith('/') || clean.startsWith('http://') || clean.startsWith('https://')) {
+    return null;
+  }
+  const normalized = clean.startsWith('~') ? clean.slice(1) : clean;
+  if (normalized.startsWith('@')) {
+    const parts = normalized.split('/');
+    if (parts.length >= 2 && parts[0] && parts[1]) {
+      return `${parts[0]}/${parts[1]}`;
+    }
+    return null;
+  }
+  return normalized.split('/')[0] ?? null;
+}
+
+const CONFIG_AUDIT_PATH_RE =
+  /(?:^|\/)(?:(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$/i;
+
+const CSS_AUDIT_PATH_RE = /\.(?:css|scss|sass|less)$/i;
+
+function collectSecondaryDependencyUsages(
+  declaredNames: Set<string>,
+  scripts: Record<string, string>,
+  sourceMap: Map<string, string>,
+  auxMap: Map<string, string>
+): Map<string, 'scripts' | 'css' | 'config'> {
+  const usageMap = new Map<string, 'scripts' | 'css' | 'config'>();
+  const mark = (pkg: string, reason: 'scripts' | 'css' | 'config') => {
+    if (declaredNames.has(pkg) && !usageMap.has(pkg)) {
+      usageMap.set(pkg, reason);
+    }
+  };
+
+  // 1. Scan package.json scripts for invoked packages/CLIs
+  const scriptValues = Object.values(scripts);
+  if (scriptValues.length > 0) {
+    const joinedScripts = scriptValues.join('\n');
+    for (const pkg of declaredNames) {
+      const cliToken = pkg.startsWith('@') ? (pkg.split('/')[1] ?? pkg) : pkg;
+      const pkgRegex = new RegExp(`(?:^|[\\s/"';&=|])${escapeRegExp(pkg)}(?:$|[\\s/"';&=|@:])`, 'i');
+      const cliRegex = new RegExp(`(?:^|[\\s/"';&=|])${escapeRegExp(cliToken)}(?:$|[\\s/"';&=|@:])`, 'i');
+      if (pkgRegex.test(joinedScripts) || (cliToken.length >= 3 && cliRegex.test(joinedScripts))) {
+        mark(pkg, 'scripts');
+      }
+    }
+  }
+
+  // Combine sourceMap + auxMap so configs in either JS/TS or non-JS/TS are inspected
+  const combinedFiles = new Map<string, string>([...sourceMap.entries(), ...auxMap.entries()]);
+
+  for (const [filePath, content] of combinedFiles.entries()) {
+    if (!content) continue;
+
+    // 2. Scan CSS @import, @plugin, and @tailwind references
+    if (CSS_AUDIT_PATH_RE.test(filePath)) {
+      if (/@tailwind\b/.test(content)) {
+        mark('tailwindcss', 'css');
+      }
+      const cssImportRe = /@(?:import|plugin)\s+(?:url\(\s*)?['"]([^'"\n]+)['"]/g;
+      let m: RegExpExecArray | null;
+      while ((m = cssImportRe.exec(content)) !== null) {
+        const pkg = extractRootPackageName(m[1] ?? '');
+        if (pkg) mark(pkg, 'css');
+      }
+      // Tailwind v4 `@import "tailwindcss";` or `@import 'tailwindcss/preflight';`
+      const bareCssImportRe = /@import\s+['"]([^'"\n]+)['"]/g;
+      while ((m = bareCssImportRe.exec(content)) !== null) {
+        const pkg = extractRootPackageName(m[1] ?? '');
+        if (pkg) mark(pkg, 'css');
+      }
+    }
+
+    // 3. Scan config files (vite, vitest, tailwind, postcss, eslint) for imports, requires, and plugin strings
+    if (CONFIG_AUDIT_PATH_RE.test(filePath)) {
+      const modRe = /(?:from\s+|require\s*\(\s*|import\s*\(\s*)['"]([^'"\n]+)['"]/g;
+      let m: RegExpExecArray | null;
+      while ((m = modRe.exec(content)) !== null) {
+        const pkg = extractRootPackageName(m[1] ?? '');
+        if (pkg) mark(pkg, 'config');
+      }
+      for (const pkg of declaredNames) {
+        const strRef = new RegExp(`['"\`]${escapeRegExp(pkg)}(?:/[^'"\`]*)?['"\`]`);
+        const unquotedPlugin = new RegExp(`\\b${escapeRegExp(pkg)}\\b`);
+        if (
+          strRef.test(content) ||
+          (/postcss|eslint/i.test(filePath) && unquotedPlugin.test(content))
+        ) {
+          mark(pkg, 'config');
+        }
+      }
+    }
+  }
+
+  return usageMap;
 }
 
 function stripCommentsAndStringsForExports(source: string): string {
@@ -308,9 +415,11 @@ function collectImportedSymbols(
 export function analyzeKnipLite(
   report: AnalysisReport,
   overrideSourceMap?: Map<string, string>,
-  overridePackageJson?: string | null
+  overridePackageJson?: string | null,
+  overrideAuxiliaryFiles?: Map<string, string>
 ): KnipLiteReport {
   const sourceMap = overrideSourceMap ?? getReportSourceMap(report);
+  const auxMap = overrideAuxiliaryFiles ?? getReportAuxiliaryFiles(report);
   const rawPkgJson =
     overridePackageJson !== undefined ? overridePackageJson : getReportPackageJson(report);
 
@@ -369,6 +478,7 @@ export function analyzeKnipLite(
       if (parsedPkg.success) {
         packageManifestFound = true;
         packageName = parsedPkg.data.name ?? null;
+        const scripts = parsedPkg.data.scripts ?? {};
         const deps = parsedPkg.data.dependencies ?? {};
         const devDeps = parsedPkg.data.devDependencies ?? {};
         const peerDeps = parsedPkg.data.peerDependencies ?? {};
@@ -377,34 +487,46 @@ export function analyzeKnipLite(
           ...Object.keys(devDeps),
           ...Object.keys(peerDeps),
         ]);
+        const secondaryUsageMap = collectSecondaryDependencyUsages(
+          declaredSet,
+          scripts,
+          sourceMap,
+          auxMap
+        );
         if (packageName) declaredSet.add(packageName);
 
         for (const [name, version] of Object.entries(deps)) {
           const importCount = externalCountMap.get(name) ?? 0;
+          const secondaryReason = secondaryUsageMap.get(name) ?? null;
+          const usageReason = importCount > 0 ? 'imports' : secondaryReason;
           const item: PackageDependencyItem = {
             name,
             declaredVersion: version,
             section: 'dependencies',
             importCount,
             isLikelyTooling: isLikelyToolingPackage(name),
+            usageReason,
           };
           declaredDependencies.push(item);
-          if (importCount === 0) {
+          if (importCount === 0 && !secondaryReason) {
             unusedDependencies.push(item);
           }
         }
 
         for (const [name, version] of Object.entries(devDeps)) {
           const importCount = externalCountMap.get(name) ?? 0;
+          const secondaryReason = secondaryUsageMap.get(name) ?? null;
+          const usageReason = importCount > 0 ? 'imports' : secondaryReason;
           const item: PackageDependencyItem = {
             name,
             declaredVersion: version,
             section: 'devDependencies',
             importCount,
             isLikelyTooling: isLikelyToolingPackage(name),
+            usageReason,
           };
           declaredDependencies.push(item);
-          if (importCount === 0 && !item.isLikelyTooling) {
+          if (importCount === 0 && !secondaryReason && !item.isLikelyTooling) {
             unusedDevDependencies.push(item);
           }
         }
@@ -431,7 +553,7 @@ export function analyzeKnipLite(
     unlistedPackages,
     heuristicNotes: [
       'Heuristic check only: unused exports use static lexical import matching across analyzed files (up to 400). Entry points, test files, barrels, and wildcard/dynamic imports are excluded to reduce false positives.',
-      'Unused package.json dependencies may still be invoked via CLI scripts, CSS @import, config plugins, or framework conventions — verify before uninstalling.',
+      'Unused dependency audit scans JS/TS imports plus package.json scripts, CSS @import/@plugin rules, and vite/tailwind/postcss/eslint config files, but dynamic requires, workspace binaries, or monorepo hoists can still hide usage — verify before uninstalling.',
     ],
   };
 }

@@ -172,13 +172,13 @@ export function EmptyState({
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
             aria-label="Private local folder or zip archive analysis"
-            className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3 transition-colors duration-150 ${
+            className={`mt-4 flex flex-col gap-3 rounded-lg border border-dashed px-4 py-3 transition-colors duration-150 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between ${
               dragActive
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-strong)] bg-[var(--panel)]'
             }`}
           >
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 sm:flex-1">
               <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                 <span>Private code never leaves your machine</span>

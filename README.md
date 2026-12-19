@@ -14,13 +14,14 @@ Repo X-Ray is a client-side static dependency graph, circular-import detector, a
 
 ## Features
 
-- **Interactive Force-Directed Dependency Graph** — Canvas renderer with directory clustering, collision avoidance, zoom-aware label culling (`auto` / `all` / `off`), pan/zoom/fit controls, and a keyboard-accessible Node List drawer.
+- **Interactive Force-Directed Dependency Graph** — Canvas renderer with directory clustering, collision avoidance, zoom-aware label culling (`auto` / `all` / `off`), impact simulation, shortest dependency path finder, pan/zoom/fit controls, and a keyboard-accessible Node List drawer.
+- **Pull Request Blast Radius** — Paste any GitHub PR URL (`owner/repo/pull/123` or `owner/repo#123`) to trace reverse dependencies of changed/removed/renamed files ranked by risk, highlight affected cycles, and copy a Markdown summary.
+- **Local Folder & `.zip` Analysis (Private & Offline-First)** — Drag & drop a folder or `.zip` archive (`fflate`) to run the full analyzer in your browser. Zero code or package metadata leaves your machine automatically; optional OSV.dev advisory checks require explicit opt-in with exact payload disclosure.
+- **Knip-Lite & OSV.dev Dependency Audit** — Flags unused exports and unused/unlisted `package.json` dependencies (scanning code imports, `package.json` scripts, CSS `@import`/`@plugin`, and Vite/Tailwind/PostCSS/ESLint configs), alongside optional OSV.dev vulnerability lookups against declared `package.json` semver ranges.
+- **Boundary Rule Presets** — Check layered architecture, cross-feature isolation, and test-to-source leaks with shareable URL parameters (`?rules=`).
 - **Circular Dependency Detection (Tarjan's SCC)** — Detects multi-file and self-import cycles among resolved internal modules and highlights cycle edges and nodes directly in the graph and Findings panel.
-- **4-Factor Risk Heuristic (0–100)** — Ranks files by branch complexity, centrality (in-degree), LOC, and out-degree with per-factor breakdowns in both a sortable table and the File Inspector drawer.
-- **Onboarding Reading Order** — Ranks the true entry point (`main`, `index`, `app`, `server`, `cli`) first, followed by high-in-degree architectural hubs via BFS traversal.
-- **Dead-Code Candidates (Heuristic)** — Surfaces unreferenced non-entry, non-test, non-barrel modules for manual review before cleanup.
-- **Third-Party vs. Builtin Separation** — Normalizes Node builtins (`fs`, `node:fs`, `node:fs/promises` → `node:fs`) and Python standard-library modules separately from third-party packages.
-- **Multi-Format Exports & Shareable Links** — Export full `AnalysisReport` snapshots as JSON or Markdown reports, or copy a deep link (`?repo=owner/name` or `?repo=owner/name/tree/branch`).
+- **4-Factor Risk Heuristic & Optional Commit Churn** — Ranks files by branch complexity, centrality (in-degree), LOC, and out-degree, with optional on-demand git commit churn sampling (`15` commits unauthenticated after quota warning, or up to `100` commits with a session token, cached in `localStorage`).
+- **Onboarding Reading Order & Exports** — Ranks true entry points first, offers SVG health badges, Mermaid diagrams, PNG snapshots, JSON/Markdown exports, and AI context packs with secret scanning and redaction.
 - **Optional Session-Only GitHub PAT** — Kept strictly in React memory (never persisted to `localStorage`, URLs, or logs) to raise public GitHub REST API limits from 60 to 5,000 requests/hour.
 
 ---
@@ -29,10 +30,10 @@ Repo X-Ray is a client-side static dependency graph, circular-import detector, a
 
 ![Repo X-Ray client-side pipeline architecture](docs/assets/architecture.svg)
 
-1. **Input & URL Normalization (`src/analyzer/url.ts`)** — Parses full GitHub repository URLs, `/tree/<branch>` URLs (including branch names containing slashes like `feature/x`), and `owner/repo` shorthand using Zod validation.
-2. **Bounded GitHub Fetch (`src/analyzer/fetch.ts`)** — Fetches repo metadata, branch git tree, and raw source files with a 6-request concurrency pool, 15s timeouts, `AbortController` cancellation, and explicit handling for HTTP 403/429 rate limits and truncated trees.
-3. **Static Import & Complexity Parsing (`src/analyzer/parse.ts`)** — Extracts static ES imports, re-exports, `require()`, dynamic `import()`, Python `import`/`from` statements, LOC, function/class counts, and branch complexity without executing or evaluating any repository code.
-4. **Graph, SCC & Heuristic Scoring (`src/analyzer/graph.ts`, `src/analyzer/risk.ts`)** — Resolves relative paths, index/barrel files, `@/` aliases, and Python dotted modules; separates Node/Python stdlib from external packages; computes Tarjan strongly connected components, onboarding order, and normalized 0–100 risk scores.
+1. **Input & URL Normalization (`src/analyzer/url.ts`)** — Parses full GitHub repository URLs, Pull Request URLs, `/tree/<branch>` URLs (including branch names containing slashes like `feature/x`), and `owner/repo` shorthand using Zod validation.
+2. **Bounded GitHub Fetch or Local Archive (`src/analyzer/fetch.ts`, `src/analyzer/local.ts`)** — Fetches repo/PR metadata, git tree, and raw source files with a 6-request concurrency pool, 15s timeouts, and `AbortController` cancellation, or reads local directories/zips strictly in browser memory.
+3. **Static Import & Complexity Parsing (`src/analyzer/parse.ts`)** — Extracts static ES imports, re-exports, `require()`, dynamic `import()`, Python `import`/`from` statements, exported symbols, LOC, function/class counts, and branch complexity without executing or evaluating any repository code.
+4. **Graph, SCC & Heuristic Scoring (`src/analyzer/graph.ts`, `src/analyzer/risk.ts`)** — Resolves relative paths, index/barrel files, `@/` aliases, and Python dotted modules; separates Node/Python stdlib from external packages; computes Tarjan strongly connected components, onboarding order, boundary presets, PR blast radius, and normalized 0–100 risk scores.
 
 ### Graph & File Inspector Close-Up
 
@@ -55,16 +56,16 @@ Each analyzed file receives a **relative 0–100 score** normalized against the 
 
 ## Quick Start
 
-No environment variables, backend services, or API keys are required.
+No environment variables, backend services, or API keys are required. Uses `npm` (`package-lock.json`) as the single package manager.
 
 ```bash
 git clone https://github.com/anmolbytedev/repo-xray.git
 cd repo-xray
-npm install
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser, click **Analyze sample-shop** for the built-in 9-file offline fixture, or paste any public GitHub repository URL.
+Open `http://localhost:3000` in your browser, click **Sample-shop** for the built-in 9-file offline fixture, **Sample PR #42** for an offline PR blast radius preview, or paste any public GitHub repository or PR URL.
 
 ### Cloudflare Pages Deployment
 
@@ -85,8 +86,8 @@ Repo X-Ray builds to static assets (`dist/`) and auto-deploys from GitHub `main`
 ## Tech Stack
 
 - **UI & Visualization:** React 19, TypeScript (strict mode), Tailwind CSS v4, Lucide icons, HTML5 Canvas 2D force-directed graph
-- **Validation & Static Analysis:** Pure TypeScript analyzer core, Zod v4 schema validation (code-split on demand)
-- **Tooling & Quality:** Vite 8, Vitest 5, GitHub Actions CI
+- **Validation, Parsing & Archives:** Pure TypeScript analyzer core, Zod v4 schema validation, `fflate` client-side `.zip` decompression
+- **Tooling & Quality:** Vite 8, Vitest 5, `npm` (`package-lock.json`), GitHub Actions CI
 
 ---
 
@@ -102,16 +103,17 @@ npm run build  # Production bundle build (code-split chunks)
 
 ## Honest Limitations
 
-- **Static regex parsing only:** Computed dynamic imports, reflection, and custom `tsconfig.json` path aliases outside `@/` are not resolved.
-- **Scan caps:** Repositories are capped at **400 source files** and **200 KB per file** in the browser; larger repositories produce a clearly labeled partial report.
-- **Unauthenticated GitHub rate limits:** Without an optional session token, GitHub limits unauthenticated REST API calls to **60 requests/hour** per IP (`raw.githubusercontent.com` fetches are separate).
-- **Heuristics, not ground truth:** Risk scores and dead-code candidate lists do not include git commit churn, test coverage, or runtime framework routing (Next.js App Router pages, decorators, CLI entrypoints). Always verify before deleting or refactoring files.
+- **Static lexical parsing only:** Computed dynamic imports, reflection, and custom `tsconfig.json` path aliases outside `@/` are not resolved. Unused-export and dependency audits are heuristic approximations (tooling, dynamic imports, or custom config plugins can produce false positives).
+- **Scan & PR API caps:** Repositories are capped at **400 source files** and **200 KB per file** in the browser; GitHub Pull Request file listings return at most **300 changed files** (larger repos/PRs display explicit truncation warnings).
+- **Unauthenticated GitHub rate limits & churn sampling:** Without an optional session token, GitHub limits REST API calls to **60 requests/hour** per IP. Optional git commit churn is fetched only on demand and capped at **15 commits** unauthenticated (with a quota warning before fetching) or **100 commits** with a session token.
+- **OSV.dev version caveat & local privacy:** Vulnerability checks query `api.osv.dev` using the declared minimum semver in `package.json`—lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) are not parsed, so reported advisories may already be patched in your lockfile. On local folder or `.zip` reports, OSV checks never run automatically; users must explicitly opt in after reviewing the exact `package@version` payload.
+- **Heuristics, not ground truth:** Risk scores, blast radius estimates, and dead-code candidate lists do not include runtime test coverage or framework-specific routing. Always verify before deleting or refactoring files.
 
 ---
 
 ## Roadmap
 
-- Optional FastAPI companion service for git commit churn & co-change hotspot weighting
+- Optional FastAPI companion service for full git history co-change analysis
 - Model Context Protocol (MCP) server exposing dependency graph and cycle queries to coding agents
 - [CodeProof](https://github.com/anmolbytedev) verification hooks for automated PR architectural checks
 

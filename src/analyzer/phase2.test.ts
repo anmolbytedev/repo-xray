@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AUTHENTICATED_CHURN_LIMIT,
   SAMPLE_CHURN_DATA,
+  UNAUTHENTICATED_CHURN_LIMIT,
   computeHotspotScores,
   fetchRepoChurn,
 } from './churn';
@@ -76,16 +78,21 @@ describe('Phase 2 analyzers', () => {
     expect(mermaid).toContain('src/orders.ts');
   });
 
-  it('builds AI context pack prioritized by reading order with token count and secret scan/redaction', () => {
+  it('builds AI context pack prioritized by reading order with zero-char secret masking and dynamic fences', () => {
     const report = analyzeSampleRepo();
     const sourceMap = new Map(getReportSourceMap(report));
     const fakeGithubPat = 'ghp_1234567890abcdefghij1234567890abcd';
-    sourceMap.set('src/config.ts', `${sourceMap.get('src/config.ts') ?? ''}\nconst tok = "${fakeGithubPat}";\n`);
+    sourceMap.set(
+      'src/config.ts',
+      `${sourceMap.get('src/config.ts') ?? ''}\nconst tok = "${fakeGithubPat}";\nconst md = \`\`\`ts\nhello\n\`\`\`;\nconst deep = \`\`\`\`\nnested\n\`\`\`\`\n`
+    );
 
     const warnings = scanFilesForSecrets([{ path: 'src/config.ts', content: sourceMap.get('src/config.ts')! }]);
     expect(warnings.length).toBeGreaterThan(0);
     expect(warnings[0]!.kind).toBe('GitHub Token');
-    expect(warnings[0]!.maskedPreview).not.toContain(fakeGithubPat);
+    expect(warnings[0]!.maskedPreview).toBe('••••••••');
+    expect(warnings[0]!.maskedPreview).not.toContain('ghp_');
+    expect(warnings[0]!.maskedPreview).not.toContain('abcd');
 
     const redacted = redactSecretContent(sourceMap.get('src/config.ts')!);
     expect(redacted).not.toContain(fakeGithubPat);
@@ -102,6 +109,39 @@ describe('Phase 2 analyzers', () => {
     expect(pack.secretWarnings.length).toBeGreaterThan(0);
     expect(pack.text).not.toContain(fakeGithubPat);
     expect(pack.text).toContain('[REDACTED:GitHub Token]');
+    // Dynamic fence around src/config.ts must exceed 4 backticks present in file body
+    expect(pack.text).toContain('`````ts\n');
+  });
+
+  it('caps unauthenticated churn at 15 commits and uses 100 commits with a token', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/commits?')) {
+          return new Response(
+            JSON.stringify([
+              { sha: 'ccc1111111', commit: { author: { date: '2026-12-01T00:00:00Z' } } },
+            ]),
+            { status: 200, headers: { 'x-ratelimit-remaining': '40' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ sha: 'ccc1111111', files: [{ filename: 'src/index.ts' }] }),
+          { status: 200, headers: { 'x-ratelimit-remaining': '39' } }
+        );
+      })
+    );
+
+    const anonChurn = await fetchRepoChurn('acme', 'app', 'main');
+    expect(requestedUrls[0]).toContain(`per_page=${UNAUTHENTICATED_CHURN_LIMIT}`);
+    expect(anonChurn.note).toContain(`${UNAUTHENTICATED_CHURN_LIMIT}`);
+
+    requestedUrls.length = 0;
+    await fetchRepoChurn('acme', 'app', 'main', { token: 'ghp_testtoken1234567890' });
+    expect(requestedUrls[0]).toContain(`per_page=${AUTHENTICATED_CHURN_LIMIT}`);
   });
 
   it('computes Hotspot = risk * changeFrequency and degrades gracefully on rate limit', async () => {
@@ -155,3 +195,4 @@ describe('Phase 2 analyzers', () => {
     expect(churn.files['src/index.ts']?.touches).toBe(1);
   });
 });
+

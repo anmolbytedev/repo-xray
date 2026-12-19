@@ -1,6 +1,7 @@
 import { buildDependencyGraph } from './graph';
 import { computeRiskScores } from './risk';
-import { getSampleShopFiles, SAMPLE_REPO_INFO } from './sample';
+import { getSampleShopFiles, SAMPLE_PACKAGE_JSON, SAMPLE_REPO_INFO } from './sample';
+import { registerReportPackageJson, registerReportSources } from './sourceStore';
 import {
   RISK_WEIGHTS,
   type AnalysisReport,
@@ -19,6 +20,7 @@ export interface BuildReportInput {
   notices: string[];
   isPartial: boolean;
   analyzedAt?: string;
+  packageJson?: string | null;
 }
 
 export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
@@ -83,7 +85,7 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
     );
   }
 
-  return {
+  const report: AnalysisReport = {
     schemaVersion: '1.0',
     analyzedAt: input.analyzedAt ?? new Date().toISOString(),
     repo: input.repo,
@@ -98,6 +100,9 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
     notices,
     isPartial: input.isPartial,
   };
+  registerReportSources(report, input.files);
+  registerReportPackageJson(report, input.packageJson ?? null);
+  return report;
 }
 
 export function analyzeSampleRepo(): AnalysisReport {
@@ -111,6 +116,7 @@ export function analyzeSampleRepo(): AnalysisReport {
       'Running on embedded sample-shop fixture (offline demo with 1 deliberate circular dependency and 1 dead-code candidate).',
     ],
     isPartial: false,
+    packageJson: SAMPLE_PACKAGE_JSON,
   });
 }
 

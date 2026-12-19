@@ -48,7 +48,7 @@ describe('computeGraphLayout', () => {
         isPartial: false,
       });
 
-      const layout = computeGraphLayout(report.graph, report.riskScores, { targetAspect: 2.5 });
+      const layout = computeGraphLayout(report.graph, report.riskScores, { targetAspect: 3.0 });
       expect(layout.nodes).toHaveLength(count);
       expect(layout.layoutMs).toBeLessThan(400);
 
@@ -68,7 +68,8 @@ describe('computeGraphLayout', () => {
 
       const spanX = maxX - minX;
       const spanY = Math.max(1, maxY - minY);
-      expect(spanX / spanY).toBeGreaterThanOrEqual(1.8);
+      expect(spanX / spanY).toBeGreaterThanOrEqual(2.55);
+      expect(spanX / spanY).toBeLessThanOrEqual(3.45);
 
       // Verify zero node-body overlaps after collision pass
       let overlaps = 0;

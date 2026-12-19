@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { analyzeSampleRepo } from '../analyzer/report';
-import { riskColorHex, shortFileName } from '../lib/format';
+import { shortFileName } from '../lib/format';
 import { computeGraphLayout, type LayoutNode } from '../lib/graphLayout';
+import { riskFromPalette, useCanvasPalette } from '../lib/theme';
 
 export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?: string) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ width: 520, height: 300 });
+  const [size, setSize] = useState({ width: 560, height: 320 });
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
+  const palette = useCanvasPalette();
 
   const sampleReport = useMemo(() => analyzeSampleRepo(), []);
+  const targetAspect =
+    size.width < 420
+      ? 1.2
+      : Math.max(1.4, Math.min(2.2, Math.round((size.width / Math.max(220, size.height)) * 5) / 5));
+
   const layout = useMemo(
     () =>
       computeGraphLayout(sampleReport.graph, sampleReport.riskScores, {
-        targetAspect: size.width < 420 ? 1.15 : 1.75,
+        targetAspect,
       }),
-    [sampleReport, size.width]
+    [sampleReport, targetAspect]
   );
 
   const riskByPath = useMemo(
@@ -39,18 +46,20 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
     let minY = Infinity;
     let maxY = -Infinity;
     for (const n of nodes) {
-      minX = Math.min(minX, n.x - n.radius - 46);
-      maxX = Math.max(maxX, n.x + n.radius + 46);
-      minY = Math.min(minY, n.y - n.radius - 20);
-      maxY = Math.max(maxY, n.y + n.radius + 32);
+      minX = Math.min(minX, n.x - n.radius);
+      maxX = Math.max(maxX, n.x + n.radius);
+      minY = Math.min(minY, n.y - n.radius);
+      maxY = Math.max(maxY, n.y + n.radius);
     }
-    const spanX = Math.max(200, maxX - minX);
-    const spanY = Math.max(160, maxY - minY);
+    const spanX = Math.max(120, maxX - minX);
+    const spanY = Math.max(100, maxY - minY);
+    const availW = Math.max(100, size.width * 0.86 - 36);
+    const availH = Math.max(90, size.height * 0.8 - 28);
     const zoom = Math.min(
-      1.6,
-      Math.max(0.35, Math.min((size.width * 0.88) / spanX, (size.height * 0.84) / spanY))
+      1.85,
+      Math.max(0.32, Math.min(availW / spanX, availH / spanY))
     );
-    return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, zoom };
+    return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 + 5 / zoom, zoom };
   }, [layout.nodes, size]);
 
   useEffect(() => {
@@ -80,13 +89,13 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#0c0c0f';
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = '#1b1b20';
+    ctx.fillStyle = palette.grid;
     for (let gx = 16; gx < w; gx += 28) {
       for (let gy = 16; gy < h; gy += 28) {
-        ctx.fillRect(gx, gy, 1, 1);
+        ctx.fillRect(gx, gy, 1.2, 1.2);
       }
     }
 
@@ -94,7 +103,7 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
     const toScreen = (n: LayoutNode) => ({
       sx: (n.x - cx) * zoom + w / 2,
       sy: (n.y - cy) * zoom + h / 2,
-      r: Math.max(5.5, n.radius * zoom * 0.85),
+      r: Math.max(6, n.radius * zoom * 0.85),
     });
 
     const screenById = new Map<string, { sx: number; sy: number; r: number }>();
@@ -122,8 +131,8 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       const y2 = t.sy - uy * (t.r + 3);
 
       ctx.save();
-      ctx.strokeStyle = isCycle ? '#ef4444' : '#32323b';
-      ctx.lineWidth = isCycle ? 1.5 : 1;
+      ctx.strokeStyle = isCycle ? palette.accent : palette.edge;
+      ctx.lineWidth = isCycle ? 1.6 : 1.1;
       if (isCycle) ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.moveTo(x1, y1);
@@ -131,7 +140,7 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       ctx.stroke();
 
       ctx.setLineDash([]);
-      ctx.fillStyle = isCycle ? '#ef4444' : '#52525b';
+      ctx.fillStyle = isCycle ? palette.accent : palette.muted;
       const angle = Math.atan2(dy, dx);
       const head = 5.5;
       ctx.beginPath();
@@ -147,36 +156,37 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       const pt = screenById.get(n.id);
       if (!pt) continue;
       const risk = riskByPath.get(n.id);
-      const fillHex = riskColorHex(risk?.level ?? 'low');
+      const fillHex = riskFromPalette(risk?.level ?? 'low', palette);
       const isHovered = hoveredPath === n.id;
 
       ctx.save();
       if (n.isCycleMember) {
         ctx.beginPath();
-        ctx.arc(pt.sx, pt.sy, pt.r + 3.5, 0, Math.PI * 2);
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([3, 3]);
+        ctx.arc(pt.sx, pt.sy, pt.r + 4, 0, Math.PI * 2);
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
       ctx.beginPath();
       ctx.arc(pt.sx, pt.sy, pt.r, 0, Math.PI * 2);
-      ctx.fillStyle = isHovered ? '#1e293b' : '#141418';
+      ctx.fillStyle = isHovered ? palette.nodeSelected : palette.nodeFill;
       ctx.fill();
-      ctx.strokeStyle = isHovered ? '#38bdf8' : fillHex;
-      ctx.lineWidth = isHovered ? 2 : 1.5;
+      ctx.strokeStyle = isHovered ? palette.accent : fillHex;
+      ctx.lineWidth = isHovered ? 2.2 : 1.6;
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(pt.sx, pt.sy, Math.max(2, pt.r * 0.35), 0, Math.PI * 2);
+      ctx.arc(pt.sx, pt.sy, Math.max(2.5, pt.r * 0.36), 0, Math.PI * 2);
       ctx.fillStyle = fillHex;
       ctx.fill();
       ctx.restore();
     }
 
-    ctx.font = '500 10px "IBM Plex Mono", ui-monospace, monospace';
+    // Minimum 12px graph labels
+    ctx.font = '500 12px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const n of layout.nodes) {
@@ -184,16 +194,29 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       if (!pt) continue;
       const isHovered = hoveredPath === n.id;
       const label = shortFileName(n.id);
-      const ly = pt.sy + pt.r + (n.isCycleMember ? 5 : 4);
+      const ly = pt.sy + pt.r + (n.isCycleMember ? 6 : 4);
       const tw = ctx.measureText(label).width;
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
-      ctx.fillRect(pt.sx - tw / 2 - 3, ly - 1, tw + 6, 13);
-      ctx.fillStyle = isHovered ? '#38bdf8' : n.isCycleMember ? '#fca5a5' : '#d4d4d8';
+      ctx.fillStyle = palette.labelBg;
+      ctx.fillRect(pt.sx - tw / 2 - 4, ly - 1, tw + 8, 15);
+      ctx.fillStyle = isHovered
+        ? palette.accent
+        : n.isCycleMember
+          ? palette.accent
+          : palette.labelText;
       ctx.fillText(label, pt.sx, ly);
     }
 
     ctx.restore();
-  }, [fitTransform, hoveredPath, layout.nodes, nodeByPath, riskByPath, sampleReport.graph.edges, size]);
+  }, [
+    fitTransform,
+    hoveredPath,
+    layout.nodes,
+    nodeByPath,
+    palette,
+    riskByPath,
+    sampleReport.graph.edges,
+    size,
+  ]);
 
   const hitTest = (clientX: number, clientY: number): string | null => {
     const canvas = canvasRef.current;
@@ -206,31 +229,31 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
       const n = layout.nodes[i]!;
       const sx = (n.x - cx) * zoom + size.width / 2;
       const sy = (n.y - cy) * zoom + size.height / 2;
-      const r = Math.max(8, n.radius * zoom * 0.85 + 4);
+      const r = Math.max(9, n.radius * zoom * 0.85 + 4);
       if (Math.hypot(mx - sx, my - sy) <= r) return n.id;
     }
     return null;
   };
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3.5 py-2.5">
+    <div className="flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--panel)] px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-xs">
-          <span className="font-mono font-semibold text-zinc-100">sample/sample-shop</span>
-          <span className="text-zinc-500" aria-hidden="true">·</span>
-          <span className="text-[11px] text-sky-400">Live preview</span>
+          <span className="font-mono font-semibold text-[var(--text)]">sample/sample-shop</span>
+          <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+          <span className="text-xs text-[var(--accent)]">Live interactive preview</span>
         </div>
         <button
           type="button"
           onClick={() => onOpenSample()}
-          className="inline-flex h-8 items-center gap-1 text-xs font-medium text-sky-400 transition-colors duration-150 hover:text-sky-300 sm:h-auto"
+          className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap text-xs font-medium text-[var(--accent)] transition-colors duration-150 hover:underline sm:min-h-0"
         >
           Open full report
-          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 
-      <div ref={containerRef} className="relative h-[280px] w-full sm:h-[310px]">
+      <div ref={containerRef} className="relative h-[280px] w-full sm:h-[320px]">
         <canvas
           ref={canvasRef}
           role="img"
@@ -244,38 +267,38 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
           className="block h-full w-full cursor-pointer"
         />
         {hoveredPath && (
-          <div className="pointer-events-none absolute top-2.5 left-2.5 rounded border border-zinc-700 bg-zinc-950/95 px-2 py-1 font-mono text-[11px] text-zinc-100">
+          <div className="shadow-float pointer-events-none absolute top-2.5 left-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--raised)] px-2.5 py-1 font-mono text-xs text-[var(--text)] tabular-nums">
             {hoveredPath} · score {riskByPath.get(hoveredPath)?.score ?? 0}
           </div>
         )}
       </div>
 
-      <dl className="grid grid-cols-2 gap-px border-t border-zinc-800 bg-zinc-800 sm:grid-cols-4">
-        <div className="bg-zinc-950 px-3 py-2">
-          <dt className="text-[10px] text-zinc-400">Graph</dt>
-          <dd className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+      <dl className="grid grid-cols-2 gap-px border-t border-[var(--border)] bg-[var(--border)] sm:grid-cols-4">
+        <div className="bg-[var(--panel)] px-3 py-2.5">
+          <dt className="text-xs text-[var(--muted)]">Graph</dt>
+          <dd className="mt-0.5 font-mono text-xs font-semibold text-[var(--text)] tabular-nums">
             {sampleReport.summary.analyzedFiles}{' '}
             {sampleReport.summary.analyzedFiles === 1 ? 'file' : 'files'} ·{' '}
             {sampleReport.summary.totalEdges}{' '}
             {sampleReport.summary.totalEdges === 1 ? 'edge' : 'edges'}
           </dd>
         </div>
-        <div className="bg-zinc-950 px-3 py-2">
-          <dt className="text-[10px] text-zinc-400">Cycles (Tarjan)</dt>
-          <dd className="mt-0.5 font-mono text-xs font-semibold text-red-400 tabular-nums">
+        <div className="bg-[var(--panel)] px-3 py-2.5">
+          <dt className="text-xs text-[var(--muted)]">Cycles (Tarjan)</dt>
+          <dd className="mt-0.5 font-mono text-xs font-semibold text-[var(--accent)] tabular-nums">
             {sampleReport.summary.cycleCount} ({sampleReport.summary.filesInCycles}{' '}
             {sampleReport.summary.filesInCycles === 1 ? 'file' : 'files'})
           </dd>
         </div>
-        <div className="bg-zinc-950 px-3 py-2">
-          <dt className="text-[10px] text-zinc-400">Dead candidates</dt>
-          <dd className="mt-0.5 font-mono text-xs font-semibold text-amber-400 tabular-nums">
+        <div className="bg-[var(--panel)] px-3 py-2.5">
+          <dt className="text-xs text-[var(--muted)]">Dead candidates</dt>
+          <dd className="mt-0.5 font-mono text-xs font-semibold text-[var(--risk-med)] tabular-nums">
             {sampleReport.summary.deadCodeCandidateCount} unreferenced
           </dd>
         </div>
-        <div className="bg-zinc-950 px-3 py-2">
-          <dt className="text-[10px] text-zinc-400">Riskiest hotspot</dt>
-          <dd className="mt-0.5 truncate font-mono text-xs font-semibold text-red-400 tabular-nums">
+        <div className="bg-[var(--panel)] px-3 py-2.5">
+          <dt className="text-xs text-[var(--muted)]">Riskiest hotspot</dt>
+          <dd className="mt-0.5 truncate font-mono text-xs font-semibold text-[var(--risk-high)] tabular-nums">
             {topRisk ? `${shortFileName(topRisk.path)} (${topRisk.score})` : '—'}
           </dd>
         </div>

@@ -444,4 +444,37 @@ describe('embedded sample-shop repo analysis', () => {
     ]);
     expect(built.onboardingOrder[0]?.path).toBe('src/main.tsx');
   });
+
+  it('does not label App.tsx as entry when imported by main.tsx (inDegree === 1)', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/main.tsx',
+        language: 'typescript',
+        sizeBytes: 120,
+        content: `import App from './App';\nexport const mount = () => App();`,
+      },
+      {
+        path: 'src/App.tsx',
+        language: 'typescript',
+        sizeBytes: 160,
+        content: `import { Button } from './Button';\nexport default function App() { return Button(); }`,
+      },
+      {
+        path: 'src/Button.tsx',
+        language: 'typescript',
+        sizeBytes: 80,
+        content: `export function Button() { return 'ok'; }`,
+      },
+    ];
+    const built = buildDependencyGraph(files);
+    const appNode = built.graph.nodes.find((n) => n.path === 'src/App.tsx');
+    expect(appNode?.inDegree).toBe(1);
+    expect(appNode?.roles).not.toContain('entry');
+    expect(built.entryPoints).toEqual(['src/main.tsx']);
+
+    const mainStep = built.onboardingOrder.find((s) => s.path === 'src/main.tsx');
+    const appStep = built.onboardingOrder.find((s) => s.path === 'src/App.tsx');
+    expect(mainStep?.role).toBe('entry');
+    expect(appStep?.role).not.toBe('entry');
+  });
 });

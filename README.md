@@ -68,15 +68,17 @@ Open `http://localhost:3000` in your browser, click **Analyze sample-shop** for 
 
 ### Cloudflare Pages Deployment
 
-Repo X-Ray builds to static assets (`dist/`) and is deployed at [https://repo-xray.pages.dev/](https://repo-xray.pages.dev/) with the following Cloudflare Pages settings:
+Repo X-Ray builds to static assets (`dist/`) and auto-deploys from GitHub `main` (`anmolbytedev/repo-xray`) to [https://repo-xray.pages.dev/](https://repo-xray.pages.dev/). Every push to `main` triggers a Cloudflare Pages Git integration build using `.node-version` (`22`) and embeds `CF_PAGES_COMMIT_SHA` into the footer so the live site always matches `HEAD`:
 
 | Setting | Value |
 | --- | --- |
-| **Production branch** | `main` |
-| **Build command** | `npm run build` |
+| **Git Repository** | `anmolbytedev/repo-xray` |
+| **Production branch** | `main` (auto-deploy enabled) |
+| **Build command** | `npm ci && npm run build` |
 | **Build output directory** | `dist` |
 | **Root directory** | `/` |
-| **Environment variables** | None required |
+| **Node version** | `22` (`.node-version`) |
+| **Environment variables** | None required (`CF_PAGES_COMMIT_SHA` injected automatically by Cloudflare Pages) |
 
 ---
 

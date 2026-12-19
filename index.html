@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,7 +8,7 @@
       name="description"
       content="Inspect any public GitHub repository's dependency graph, circular imports, risk hotspots, dead-code candidates, and onboarding order directly in the browser."
     />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="theme-color" content="#0A0C10" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="canonical" href="https://repo-xray.pages.dev/" />
     <meta property="og:type" content="website" />
@@ -29,8 +29,18 @@
       content="Static dependency graph, Tarjan circular import detection, risk heuristics, and dead-code candidates for public GitHub repositories."
     />
     <meta name="twitter:image" content="https://repo-xray.pages.dev/og-image.png" />
+    <script>
+      try {
+        var t = localStorage.getItem('repo-xray:theme');
+        if (t === 'light') {
+          document.documentElement.setAttribute('data-theme', 'light');
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', '#F6F8FA');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-sky-500/30 selection:text-zinc-50">
+  <body class="antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--text)]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

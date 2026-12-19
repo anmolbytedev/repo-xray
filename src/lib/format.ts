@@ -34,22 +34,22 @@ export function dirPrefix(path: string): string {
 export function riskColorHex(level: RiskLevel): string {
   switch (level) {
     case 'high':
-      return '#ef4444';
+      return '#F87171';
     case 'medium':
-      return '#f59e0b';
+      return '#FBBF24';
     case 'low':
-      return '#22c55e';
+      return '#34D399';
   }
 }
 
 export function riskTextClass(level: RiskLevel): string {
   switch (level) {
     case 'high':
-      return 'text-red-400';
+      return 'text-[var(--risk-high)]';
     case 'medium':
-      return 'text-amber-400';
+      return 'text-[var(--risk-med)]';
     case 'low':
-      return 'text-emerald-400';
+      return 'text-[var(--risk-low)]';
   }
 }
 

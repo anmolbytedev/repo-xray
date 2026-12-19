@@ -47,7 +47,7 @@ export function computeGraphLayout(
   const count = graph.nodes.length;
   const riskByPath = new Map(riskScores.map((r) => [r.path, r.score]));
 
-  const aspect = Math.max(1.0, Math.min(3.2, options?.targetAspect ?? 2.5));
+  const aspect = Math.max(1.0, Math.min(3.6, options?.targetAspect ?? 2.5));
   const scaleX = Math.sqrt(aspect);
   const scaleY = 1 / scaleX;
 
@@ -241,11 +241,17 @@ export function computeGraphLayout(
   const rawSpanX = Math.max(1, maxX - minX);
   const rawSpanY = Math.max(1, maxY - minY);
   const currentRatio = rawSpanX / rawSpanY;
-  if (aspect > 1.2 && currentRatio < aspect) {
-    const stretchX = Math.min(2.35, Math.max(1, aspect / currentRatio));
+  if (aspect > 1.15 && currentRatio < aspect * 0.96) {
+    const stretchX = Math.min(3.8, Math.max(1, aspect / currentRatio));
     const midX = (minX + maxX) / 2;
     for (const n of nodes) {
       n.x = midX + (n.x - midX) * stretchX;
+    }
+  } else if (currentRatio > aspect * 1.04) {
+    const stretchY = Math.min(2.2, Math.max(1, currentRatio / aspect));
+    const midY = (minY + maxY) / 2;
+    for (const n of nodes) {
+      n.y = midY + (n.y - midY) * stretchY;
     }
   }
 

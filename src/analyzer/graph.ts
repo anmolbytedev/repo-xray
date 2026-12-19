@@ -498,11 +498,15 @@ export function buildDependencyGraph(files: SourceFile[]): {
 
     node.isCycleMember = cycleFileSet.has(id);
 
+    const nonTestInDegree = (reverseAdj.get(id) ?? []).filter(
+      (src) => src !== id && !isTestFile(src)
+    ).length;
+
     const test = isTestFile(id);
     const config = isConfigFile(id);
     const decl = isDeclarationFile(id);
     const barrel = isBarrelFile(node);
-    const namedEntry = isNamedEntryPoint(id);
+    const namedEntry = isNamedEntryPoint(id) && nonTestInDegree === 0;
     const largeRootUnimported =
       node.inDegree === 0 && !test && !config && !decl && !barrel && node.loc >= largeEntryThreshold;
 

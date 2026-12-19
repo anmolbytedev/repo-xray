@@ -1,17 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { List, Maximize2, Minus, Plus, Search, Tag, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Camera,
+  List,
+  Maximize2,
+  Minus,
+  Plus,
+  Route,
+  Search,
+  Tag,
+  X,
+} from 'lucide-react';
 import type { DependencyGraph, RiskScore } from '../analyzer/types';
-import { riskColorHex, shortFileName } from '../lib/format';
+import { shortFileName } from '../lib/format';
 import { computeGraphLayout, type LayoutNode } from '../lib/graphLayout';
+import { safeFilename } from '../lib/storage';
+import { riskFromPalette, useCanvasPalette } from '../lib/theme';
 
 type GraphFilter = 'all' | 'cycles' | 'high' | 'dead';
 type LabelMode = 'auto' | 'all' | 'off';
 
+export interface GraphOverlayHighlight {
+  mode: 'pr-blast' | 'boundaries';
+  primaryPaths: Set<string>;
+  secondaryPaths?: Set<string>;
+  edgePairs?: Set<string>;
+}
+
 interface GraphViewProps {
+  repoFullName: string;
+  branch: string;
+  cycleCountTotal: number;
   graph: DependencyGraph;
   riskScores: RiskScore[];
   selectedPath: string | null;
   onSelectPath: (path: string | null) => void;
+  pathFrom: string | null;
+  pathTo: string | null;
+  shortestPath: string[] | null;
+  onChangePathFrom: (path: string | null) => void;
+  onChangePathTo: (path: string | null) => void;
+  impactPaths: Set<string> | null;
+  overlayHighlight?: GraphOverlayHighlight | null;
 }
 
 interface Camera {
@@ -32,20 +62,32 @@ function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
 }
 
 export function GraphView({
+  repoFullName,
+  branch,
+  cycleCountTotal,
   graph,
   riskScores,
   selectedPath,
   onSelectPath,
+  pathFrom,
+  pathTo,
+  shortestPath,
+  onChangePathFrom,
+  onChangePathTo,
+  impactPaths,
+  overlayHighlight = null,
 }: GraphViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [size, setSize] = useState({ width: 900, height: 460 });
+  const [size, setSize] = useState({ width: 960, height: 480 });
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<GraphFilter>('all');
   const [labelMode, setLabelMode] = useState<LabelMode>('auto');
   const [listOpen, setListOpen] = useState(false);
+  const [pathBarOpen, setPathBarOpen] = useState(false);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
   const [zoomHintVisible, setZoomHintVisible] = useState(false);
+  const palette = useCanvasPalette();
 
   const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const hasUserMovedCameraRef = useRef(false);
@@ -77,7 +119,13 @@ export function GraphView({
     [graph.nodes]
   );
 
-  const layoutAspect = size.width < 560 ? 1.1 : 2.85;
+  // Bucketed aspect matching actual canvas container aspect so layout fills ~85% width and ~80% height
+  const layoutAspect = useMemo(() => {
+    if (size.width < 560) return 1.25;
+    const raw = size.width / Math.max(240, size.height);
+    return Math.max(1.6, Math.min(3.5, Math.round(raw * 5) / 5));
+  }, [size.width, size.height]);
+
   const layout = useMemo(
     () => computeGraphLayout(graph, riskScores, { targetAspect: layoutAspect }),
     [graph, riskScores, layoutAspect]
@@ -105,7 +153,7 @@ export function GraphView({
           b.inDegree - a.inDegree ||
           (riskByPath.get(b.path)?.score ?? 0) - (riskByPath.get(a.path)?.score ?? 0)
       )
-      .slice(0, 16)
+      .slice(0, 18)
       .map((n) => n.path);
     return new Set(sorted);
   }, [graph.nodes, riskByPath]);
@@ -132,6 +180,29 @@ export function GraphView({
       );
   }, [graph.nodes, matchingPaths, riskByPath]);
 
+  const sortedAllPaths = useMemo(
+    () => graph.nodes.map((n) => n.path).sort((a, b) => a.localeCompare(b)),
+    [graph.nodes]
+  );
+
+  const pathHighlight = useMemo(() => {
+    if (!shortestPath || shortestPath.length === 0) {
+      return { nodeSet: null as Set<string> | null, edgeSet: null as Set<string> | null };
+    }
+    const nodeSet = new Set(shortestPath);
+    const edgeSet = new Set<string>();
+    for (let i = 0; i < shortestPath.length - 1; i += 1) {
+      edgeSet.add(`${shortestPath[i]}->${shortestPath[i + 1]}`);
+    }
+    return { nodeSet, edgeSet };
+  }, [shortestPath]);
+
+  useEffect(() => {
+    if (pathFrom || pathTo) {
+      setPathBarOpen(true);
+    }
+  }, [pathFrom, pathTo]);
+
   const computeFitCamera = useCallback(
     (layoutNodes: LayoutNode[], w: number, h: number): Camera => {
       if (layoutNodes.length === 0) return { x: 0, y: 0, zoom: 1 };
@@ -140,15 +211,18 @@ export function GraphView({
       let minY = Infinity;
       let maxY = -Infinity;
       for (const n of layoutNodes) {
-        minX = Math.min(minX, n.x - n.radius - 26);
-        maxX = Math.max(maxX, n.x + n.radius + 26);
-        minY = Math.min(minY, n.y - n.radius - 14);
-        maxY = Math.max(maxY, n.y + n.radius + 24);
+        minX = Math.min(minX, n.x - n.radius);
+        maxX = Math.max(maxX, n.x + n.radius);
+        minY = Math.min(minY, n.y - n.radius);
+        maxY = Math.max(maxY, n.y + n.radius);
       }
-      const spanX = Math.max(160, maxX - minX);
-      const spanY = Math.max(120, maxY - minY);
-      const zoom = Math.min(2.4, Math.max(0.2, Math.min((w * 0.9) / spanX, (h * 0.86) / spanY)));
-      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom };
+      const spanX = Math.max(120, maxX - minX);
+      const spanY = Math.max(90, maxY - minY);
+      // Reserve pixel padding for 12px labels at edges while targeting ~85% width and ~80% height fill
+      const availW = Math.max(120, w * 0.91 - 32);
+      const availH = Math.max(100, h * 0.86 - 22);
+      const zoom = Math.min(2.8, Math.max(0.2, Math.min(availW / spanX, availH / spanY)));
+      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + 4 / zoom, zoom };
     },
     []
   );
@@ -181,14 +255,14 @@ export function GraphView({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Subtle dark canvas surface
-    ctx.fillStyle = '#0c0c0f';
+    // Canvas surface + dot grid
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, w, h);
 
     const cam = cameraRef.current;
-    const gridSpacing = 40 * cam.zoom;
-    if (gridSpacing >= 18) {
-      ctx.fillStyle = '#1c1c21';
+    const gridSpacing = 36 * cam.zoom;
+    if (gridSpacing >= 16) {
+      ctx.fillStyle = palette.grid;
       const offsetX = (((w / 2 - cam.x * cam.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
       const offsetY = (((h / 2 - cam.y * cam.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
       for (let gx = offsetX; gx < w; gx += gridSpacing) {
@@ -207,11 +281,19 @@ export function GraphView({
     for (const n of nodes) posById.set(n.id, n);
 
     const activePath = hoveredPath ?? selectedPath;
+    const hasPathOverlay = Boolean(pathHighlight.nodeSet && pathHighlight.nodeSet.size > 0);
+    const hasImpactOverlay = Boolean(!hasPathOverlay && impactPaths && impactPaths.size > 0 && selectedPath);
+    const hasCustomOverlay = Boolean(
+      !hasPathOverlay &&
+        !hasImpactOverlay &&
+        overlayHighlight &&
+        (overlayHighlight.primaryPaths.size > 0 || (overlayHighlight.secondaryPaths?.size ?? 0) > 0)
+    );
     const isFiltering = filter !== 'all' || searchQuery.trim().length > 0;
     const outSet = activePath ? adjacency.outgoing.get(activePath) : undefined;
     const inSet = activePath ? adjacency.incoming.get(activePath) : undefined;
 
-    // 1. Edges with opacity by relevance
+    // 1. Edges: shortest-path overlay, impact blast radius, PR/boundary overlay, dashed cyan cycle edges, or neighborhood emphasis
     for (const edge of graph.edges) {
       if (edge.source === edge.target) continue;
       const s = posById.get(edge.source);
@@ -221,31 +303,70 @@ export function GraphView({
       const sNode = nodeByPath.get(edge.source);
       const tNode = nodeByPath.get(edge.target);
       const isCycleEdge = Boolean(sNode?.isCycleMember && tNode?.isCycleMember);
+      const isOnShortestPath = Boolean(pathHighlight.edgeSet?.has(`${edge.source}->${edge.target}`));
+      const isOnImpact = Boolean(
+        hasImpactOverlay &&
+          (edge.target === selectedPath || impactPaths?.has(edge.target)) &&
+          impactPaths?.has(edge.source)
+      );
+      const isOnCustomEdge = Boolean(
+        hasCustomOverlay &&
+          (overlayHighlight?.edgePairs
+            ? overlayHighlight.edgePairs.has(`${edge.source}->${edge.target}`)
+            : (overlayHighlight?.primaryPaths.has(edge.target) ||
+                overlayHighlight?.secondaryPaths?.has(edge.target)) &&
+              (overlayHighlight?.primaryPaths.has(edge.source) ||
+                overlayHighlight?.secondaryPaths?.has(edge.source)))
+      );
 
       const isActiveOut = activePath === edge.source;
       const isActiveIn = activePath === edge.target;
       const matchesFilter =
         !isFiltering || (matchingPaths.has(edge.source) && matchingPaths.has(edge.target));
 
-      let stroke = '#2e2e36';
-      let alpha = nodes.length > 100 ? 0.32 : 0.58;
-      let lineWidth = 1;
+      let stroke = palette.edge;
+      let alpha = nodes.length > 100 ? 0.36 : 0.65;
+      let lineWidth = 1.1;
 
       if (isCycleEdge) {
-        stroke = '#dc2626';
-        alpha = 0.78;
-        lineWidth = 1.45;
+        stroke = palette.accent;
+        alpha = 0.85;
+        lineWidth = 1.55;
       }
 
-      if (activePath) {
+      if (hasPathOverlay) {
+        if (isOnShortestPath) {
+          stroke = palette.accent;
+          alpha = 1;
+          lineWidth = 2.6;
+        } else {
+          alpha = 0.06;
+        }
+      } else if (hasImpactOverlay) {
+        if (isOnImpact) {
+          stroke = palette.riskMed;
+          alpha = 0.92;
+          lineWidth = 1.9;
+        } else {
+          alpha = 0.07;
+        }
+      } else if (hasCustomOverlay) {
+        if (isOnCustomEdge) {
+          stroke = overlayHighlight?.mode === 'boundaries' ? palette.riskHigh : palette.riskMed;
+          alpha = 0.95;
+          lineWidth = 2.1;
+        } else {
+          alpha = 0.07;
+        }
+      } else if (activePath) {
         if (isActiveOut) {
-          stroke = isCycleEdge ? '#ef4444' : '#e4e4e7';
+          stroke = isCycleEdge ? palette.accent : palette.edgeActive;
           alpha = 0.95;
-          lineWidth = 1.75;
+          lineWidth = 1.8;
         } else if (isActiveIn) {
-          stroke = isCycleEdge ? '#ef4444' : '#38bdf8';
+          stroke = palette.accent;
           alpha = 0.95;
-          lineWidth = 1.75;
+          lineWidth = 1.8;
         } else {
           alpha = 0.08;
         }
@@ -269,8 +390,8 @@ export function GraphView({
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = stroke;
       ctx.lineWidth = lineWidth / Math.max(0.55, Math.sqrt(cam.zoom));
-      if (isCycleEdge) {
-        ctx.setLineDash([4, 3]);
+      if (isCycleEdge && !isOnShortestPath) {
+        ctx.setLineDash([5, 3]);
       }
       ctx.beginPath();
       ctx.moveTo(startX, startY);
@@ -278,11 +399,17 @@ export function GraphView({
       ctx.stroke();
 
       const showArrow =
-        isActiveOut || isActiveIn || isCycleEdge || nodes.length <= 65 || cam.zoom >= 0.9;
+        isOnShortestPath ||
+        isOnImpact ||
+        isActiveOut ||
+        isActiveIn ||
+        isCycleEdge ||
+        nodes.length <= 65 ||
+        cam.zoom >= 0.9;
       if (showArrow) {
         ctx.setLineDash([]);
         ctx.fillStyle = stroke;
-        const headLen = Math.min(8, Math.max(5, 7 / Math.max(0.6, Math.sqrt(cam.zoom))));
+        const headLen = Math.min(9, Math.max(5, (isOnShortestPath ? 8.5 : 7) / Math.max(0.6, Math.sqrt(cam.zoom))));
         const angle = Math.atan2(dy, dx);
         ctx.beginPath();
         ctx.moveTo(endX, endY);
@@ -300,19 +427,29 @@ export function GraphView({
       ctx.restore();
     }
 
-    // 2. Nodes sized by LOC, colored by risk, cycle members ringed
+    // 2. Nodes: subtle ring + risk fill, dashed cyan cycle ring, path/impact rings, solid cyan selection ring
     for (const n of nodes) {
       const risk = riskByPath.get(n.id);
       const level = risk?.level ?? 'low';
-      const fillHex = riskColorHex(level);
+      const fillHex = riskFromPalette(level, palette);
       const isSelected = selectedPath === n.id;
       const isHovered = hoveredPath === n.id;
+      const isOnPath = Boolean(pathHighlight.nodeSet?.has(n.id));
+      const isImpacted = Boolean(hasImpactOverlay && impactPaths?.has(n.id));
+      const isCustomPrimary = Boolean(hasCustomOverlay && overlayHighlight?.primaryPaths.has(n.id));
+      const isCustomSecondary = Boolean(hasCustomOverlay && overlayHighlight?.secondaryPaths?.has(n.id));
       const isNeighbor = Boolean(outSet?.has(n.id) || inSet?.has(n.id));
       const matchesFilter = matchingPaths.has(n.id);
 
       let alpha = 1;
-      if (activePath && !isSelected && !isHovered && !isNeighbor) {
-        alpha = 0.22;
+      if (hasPathOverlay) {
+        if (!isOnPath && !isHovered) alpha = 0.14;
+      } else if (hasImpactOverlay) {
+        if (!isSelected && !isImpacted && !isHovered) alpha = 0.16;
+      } else if (hasCustomOverlay) {
+        if (!isCustomPrimary && !isCustomSecondary && !isSelected && !isHovered) alpha = 0.14;
+      } else if (activePath && !isSelected && !isHovered && !isNeighbor) {
+        alpha = 0.2;
       } else if (isFiltering && !matchesFilter && !isSelected && !isHovered) {
         alpha = 0.14;
       }
@@ -323,52 +460,63 @@ export function GraphView({
       if (n.isCycleMember) {
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.radius + 4.5, 0, Math.PI * 2);
-        ctx.strokeStyle = '#ef4444';
+        ctx.strokeStyle = palette.accent;
         ctx.lineWidth = 1.5 / Math.max(0.55, Math.sqrt(cam.zoom));
         ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      if (isSelected) {
+      if (isSelected || isOnPath || isImpacted || isCustomPrimary || isCustomSecondary) {
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.radius + (n.isCycleMember ? 8 : 4.5), 0, Math.PI * 2);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2 / Math.max(0.55, Math.sqrt(cam.zoom));
+        ctx.arc(n.x, n.y, n.radius + (n.isCycleMember ? 8.5 : 4.5), 0, Math.PI * 2);
+        ctx.strokeStyle = isCustomPrimary
+          ? overlayHighlight?.mode === 'boundaries'
+            ? palette.riskHigh
+            : palette.accent
+          : isCustomSecondary || (isImpacted && !isSelected && !isOnPath)
+            ? palette.riskMed
+            : palette.accent;
+        ctx.lineWidth = 2.1 / Math.max(0.55, Math.sqrt(cam.zoom));
         ctx.stroke();
       }
 
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? '#1e293b' : '#141418';
+      ctx.fillStyle = isSelected || isHovered || isOnPath ? palette.nodeSelected : palette.nodeFill;
       ctx.fill();
-      ctx.strokeStyle = isSelected ? '#38bdf8' : isHovered ? '#e4e4e7' : fillHex;
+      ctx.strokeStyle = isSelected || isHovered || isOnPath ? palette.accent : fillHex;
       ctx.lineWidth =
-        (isSelected ? 2.4 : isHovered ? 2.2 : 1.75) / Math.max(0.55, Math.sqrt(cam.zoom));
+        (isSelected || isOnPath ? 2.4 : isHovered ? 2.2 : 1.75) /
+        Math.max(0.55, Math.sqrt(cam.zoom));
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(n.x, n.y, Math.max(2.5, n.radius * 0.38), 0, Math.PI * 2);
+      ctx.arc(n.x, n.y, Math.max(2.6, n.radius * 0.38), 0, Math.PI * 2);
       ctx.fillStyle = fillHex;
       ctx.fill();
 
       ctx.restore();
     }
 
-    // 3. Labels with screen-space AABB collision culling so 20-60 and 200 nodes remain legible
+    // 3. Labels (>= 12px) with exact screen-space collision culling
     ctx.restore();
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const fontSize = 11;
-    ctx.font = `500 ${fontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    const fontSize = 12;
+    ctx.font = `500 ${fontSize}px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
     const prioritized = [...nodes].sort((a, b) => {
       const rank = (n: LayoutNode) => {
         if (n.id === selectedPath) return 0;
+        if (pathHighlight.nodeSet?.has(n.id)) return 0;
+        if (hasCustomOverlay && overlayHighlight?.primaryPaths.has(n.id)) return 0;
         if (n.id === hoveredPath) return 1;
+        if (hasImpactOverlay && impactPaths?.has(n.id)) return 1;
+        if (hasCustomOverlay && overlayHighlight?.secondaryPaths?.has(n.id)) return 1;
         if (activePath && (outSet?.has(n.id) || inSet?.has(n.id))) return 2;
         if (n.isCycleMember) return 3;
         if (topHubSet.has(n.id)) return 4;
@@ -378,19 +526,31 @@ export function GraphView({
     });
 
     const placedBoxes: LabelBox[] = [];
-    const showAllOnZoom = nodes.length <= 32 ? cam.zoom >= 0.48 : cam.zoom >= 1.28;
+    const showAllOnZoom = nodes.length <= 36 ? cam.zoom >= 0.42 : cam.zoom >= 1.25;
 
     for (const n of prioritized) {
       const isSelected = selectedPath === n.id;
       const isHovered = hoveredPath === n.id;
+      const isOnPath = Boolean(pathHighlight.nodeSet?.has(n.id));
+      const isImpacted = Boolean(hasImpactOverlay && impactPaths?.has(n.id));
+      const isCustomNode = Boolean(
+        hasCustomOverlay &&
+          (overlayHighlight?.primaryPaths.has(n.id) || overlayHighlight?.secondaryPaths?.has(n.id))
+      );
       const isNeighbor = Boolean(activePath && (outSet?.has(n.id) || inSet?.has(n.id)));
       const matchesFilter = matchingPaths.has(n.id);
 
       let eligible = false;
       if (labelMode === 'off') {
-        eligible = isSelected || isHovered;
+        eligible = isSelected || isHovered || isOnPath;
       } else if (labelMode === 'all') {
-        eligible = !isFiltering || matchesFilter || isSelected || isHovered;
+        eligible = !isFiltering || matchesFilter || isSelected || isHovered || isOnPath;
+      } else if (hasPathOverlay) {
+        eligible = isOnPath || isHovered;
+      } else if (hasImpactOverlay) {
+        eligible = isSelected || isImpacted || isHovered;
+      } else if (hasCustomOverlay) {
+        eligible = isCustomNode || isSelected || isHovered;
       } else {
         eligible =
           isSelected ||
@@ -418,8 +578,7 @@ export function GraphView({
         y2: sy + fontSize + 5,
       };
 
-      // Collision check (always allow selected/hovered labels)
-      if (labelMode !== 'all' && !isSelected && !isHovered) {
+      if (labelMode !== 'all' && !isSelected && !isHovered && !isOnPath) {
         const paddedBox: LabelBox = {
           x1: box.x1 - 4,
           y1: box.y1 - 3,
@@ -433,17 +592,16 @@ export function GraphView({
       placedBoxes.push(box);
 
       ctx.save();
-      ctx.globalAlpha = isSelected || isHovered ? 1 : isNeighbor ? 0.96 : 0.9;
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.globalAlpha = isSelected || isHovered || isOnPath ? 1 : isNeighbor || isImpacted ? 0.96 : 0.92;
+      ctx.fillStyle = palette.labelBg;
       ctx.fillRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1);
 
-      ctx.fillStyle = isSelected
-        ? '#38bdf8'
-        : isHovered
-          ? '#f4f4f5'
-          : n.isCycleMember
-            ? '#fca5a5'
-            : '#d4d4d8';
+      ctx.fillStyle =
+        isSelected || isHovered || isOnPath || n.isCycleMember
+          ? palette.accent
+          : isImpacted
+            ? palette.riskMed
+            : palette.labelText;
       ctx.fillText(label, sx, sy + 2);
       ctx.restore();
     }
@@ -479,7 +637,20 @@ export function GraphView({
 
   useEffect(() => {
     scheduleDraw();
-  }, [size, selectedPath, hoveredPath, matchingPaths, filter, searchQuery, labelMode, scheduleDraw]);
+  }, [
+    size,
+    palette,
+    selectedPath,
+    hoveredPath,
+    matchingPaths,
+    filter,
+    searchQuery,
+    labelMode,
+    pathHighlight,
+    impactPaths,
+    overlayHighlight,
+    scheduleDraw,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -488,21 +659,18 @@ export function GraphView({
     };
   }, []);
 
-  const screenToWorld = useCallback(
-    (clientX: number, clientY: number) => {
-      const canvas = canvasRef.current;
-      if (!canvas) return { x: 0, y: 0 };
-      const rect = canvas.getBoundingClientRect();
-      const sx = clientX - rect.left;
-      const sy = clientY - rect.top;
-      const cam = cameraRef.current;
-      return {
-        x: (sx - sizeRef.current.width / 2) / cam.zoom + cam.x,
-        y: (sy - sizeRef.current.height / 2) / cam.zoom + cam.y,
-      };
-    },
-    []
-  );
+  const screenToWorld = useCallback((clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const cam = cameraRef.current;
+    return {
+      x: (sx - sizeRef.current.width / 2) / cam.zoom + cam.x,
+      y: (sy - sizeRef.current.height / 2) / cam.zoom + cam.y,
+    };
+  }, []);
 
   const hitTestNode = useCallback((worldX: number, worldY: number): LayoutNode | null => {
     const nodes = nodesRef.current;
@@ -654,6 +822,52 @@ export function GraphView({
     setLabelMode((prev) => (prev === 'auto' ? 'all' : prev === 'all' ? 'off' : 'auto'));
   };
 
+  const handleDownloadPng = () => {
+    const srcCanvas = canvasRef.current;
+    if (!srcCanvas) return;
+    const headerHeight = 44;
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = srcCanvas.width;
+    exportCanvas.height = srcCanvas.height + headerHeight * (window.devicePixelRatio || 1);
+    const ctx = exportCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const logicalW = exportCanvas.width / dpr;
+    ctx.fillStyle = palette.labelBg;
+    ctx.fillRect(0, 0, logicalW, headerHeight);
+    ctx.fillStyle = palette.edge;
+    ctx.fillRect(0, headerHeight - 1, logicalW, 1);
+
+    ctx.font = '600 13px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = palette.accent;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`Repo X-Ray  ·  ${repoFullName} (${branch})`, 16, headerHeight / 2);
+
+    const summaryText = `${graph.nodes.length} files · ${graph.edges.length} edges · ${cycleCountTotal} ${cycleCountTotal === 1 ? 'cycle' : 'cycles'}`;
+    ctx.font = '500 12px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = palette.labelText;
+    ctx.textAlign = 'right';
+    ctx.fillText(summaryText, logicalW - 16, headerHeight / 2);
+    ctx.restore();
+
+    ctx.drawImage(srcCanvas, 0, headerHeight * dpr);
+
+    const dataUrl = exportCanvas.toDataURL('image/png');
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = safeFilename(repoFullName, 'png');
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const cycleCount = graph.nodes.filter((n) => n.isCycleMember).length;
   const highCount = riskScores.filter((r) => r.level === 'high').length;
   const deadCount = graph.nodes.filter((n) => n.roles.includes('dead-candidate')).length;
@@ -668,17 +882,17 @@ export function GraphView({
   return (
     <section
       aria-label="Dependency graph"
-      className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-[#0c0c0f]"
+      className="flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel)]"
     >
       {/* Top filter bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/50 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--panel)] px-3 py-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto lg:flex-1">
+          <div className="relative w-full basis-full min-w-0 sm:w-auto sm:basis-auto sm:flex-initial">
             <label htmlFor="graph-search-input" className="sr-only">
               Search files in graph
             </label>
             <Search
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]"
               aria-hidden="true"
             />
             <input
@@ -687,16 +901,16 @@ export function GraphView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter files..."
-              className="h-9 w-44 rounded-md border border-zinc-800 bg-zinc-950 pr-7 pl-8 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400 sm:h-7 sm:w-52 sm:text-[11px]"
+              className="h-10 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] pr-7 pl-8 font-mono text-xs text-[var(--text)] placeholder:font-sans placeholder:text-[var(--muted)] focus:border-[var(--accent)] sm:h-8 sm:w-52"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear graph filter"
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 text-zinc-400 hover:text-zinc-100"
+                className="absolute top-1/2 right-1.5 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-[var(--muted)] hover:text-[var(--text)]"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -704,7 +918,7 @@ export function GraphView({
           <div
             role="group"
             aria-label="Filter graph nodes"
-            className="flex items-center rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
+            className="flex w-full flex-wrap items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--bg)] p-0.5 sm:w-auto"
           >
             {filterOptions.map((opt) => (
               <button
@@ -712,14 +926,14 @@ export function GraphView({
                 type="button"
                 aria-pressed={filter === opt.id}
                 onClick={() => setFilter(opt.id)}
-                className={`h-8 whitespace-nowrap rounded px-2.5 text-[11px] font-medium transition-colors duration-150 sm:h-6 sm:px-2 ${
+                className={`h-10 shrink-0 whitespace-nowrap rounded px-2 text-xs font-medium transition-colors duration-150 sm:h-7 sm:px-2.5 ${
                   filter === opt.id
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-[var(--raised)] text-[var(--text)]'
+                    : 'text-[var(--muted)] hover:text-[var(--text)]'
                 }`}
               >
                 {opt.label}
-                <span className="ml-1 font-mono text-[10px] text-zinc-400 tabular-nums">
+                <span className="ml-1 font-mono text-xs text-[var(--muted)] tabular-nums">
                   {opt.count}
                 </span>
               </button>
@@ -727,42 +941,169 @@ export function GraphView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setListOpen((prev) => !prev)}
-          aria-expanded={listOpen}
-          className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 sm:h-7 sm:text-[11px] ${
-            listOpen
-              ? 'border-sky-500/60 bg-sky-500/10 text-sky-300'
-              : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
-          }`}
-        >
-          <List className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Node list</span>
-        </button>
+        <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
+          <button
+            type="button"
+            onClick={() => setPathBarOpen((prev) => !prev)}
+            aria-expanded={pathBarOpen}
+            className={`flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-xs font-medium transition-colors duration-150 sm:h-8 ${
+              pathBarOpen || pathFrom || pathTo
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+            }`}
+          >
+            <Route className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Path finder</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadPng}
+            aria-label="Download PNG snapshot of graph"
+            className="flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--muted)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)] sm:h-8"
+          >
+            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>PNG</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setListOpen((prev) => !prev)}
+            aria-expanded={listOpen}
+            className={`flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-xs font-medium transition-colors duration-150 sm:h-8 ${
+              listOpen
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+            }`}
+          >
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Node list</span>
+          </button>
+        </div>
       </div>
 
+      {pathBarOpen && (
+        <div
+          aria-label="Shortest dependency path finder"
+          className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+        >
+          <span className="font-medium text-[var(--muted)]">Shortest path:</span>
+          <label htmlFor="path-from-select" className="sr-only">
+            Start file
+          </label>
+          <select
+            id="path-from-select"
+            value={pathFrom ?? ''}
+            onChange={(e) => onChangePathFrom(e.target.value || null)}
+            className="h-9 max-w-[220px] rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7"
+          >
+            <option value="">From file…</option>
+            {sortedAllPaths.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              const prevFrom = pathFrom;
+              onChangePathFrom(pathTo);
+              onChangePathTo(prevFrom);
+            }}
+            aria-label="Swap start and end files"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--panel)] text-[var(--muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)] sm:h-7 sm:w-7"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <label htmlFor="path-to-select" className="sr-only">
+            Target file
+          </label>
+          <select
+            id="path-to-select"
+            value={pathTo ?? ''}
+            onChange={(e) => onChangePathTo(e.target.value || null)}
+            className="h-9 max-w-[220px] rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7"
+          >
+            <option value="">To file…</option>
+            {sortedAllPaths.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+
+          {(pathFrom || pathTo) && (
+            <button
+              type="button"
+              onClick={() => {
+                onChangePathFrom(null);
+                onChangePathTo(null);
+              }}
+              className="inline-flex h-9 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 text-xs text-[var(--muted)] hover:text-[var(--text)] sm:h-7"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              Clear
+            </button>
+          )}
+
+          {pathFrom && pathTo && (
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+              {shortestPath ? (
+                <>
+                  <span className="font-sans font-medium text-[var(--accent)]">
+                    {shortestPath.length - 1} {shortestPath.length - 1 === 1 ? 'hop' : 'hops'}:
+                  </span>
+                  {shortestPath.map((nodePath, idx) => (
+                    <span key={nodePath} className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectPath(nodePath)}
+                        className="text-[var(--text)] underline decoration-[var(--accent)] underline-offset-4 hover:text-[var(--accent)]"
+                      >
+                        {shortFileName(nodePath)}
+                      </button>
+                      {idx < shortestPath.length - 1 && (
+                        <span className="text-[var(--muted)]" aria-hidden="true">
+                          →
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </>
+              ) : (
+                <span className="font-sans text-[var(--risk-med)]">
+                  No directed import path from {shortFileName(pathFrom)} to {shortFileName(pathTo)}.
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Canvas + floating controls + optional keyboard list */}
-      <div className="relative flex h-[380px] sm:h-[460px]">
+      <div className="relative flex h-[340px] sm:h-[480px]">
         {listOpen && (
           <div
             aria-label="Keyboard-accessible file list"
-            className="absolute inset-y-0 left-0 z-20 flex w-64 flex-col border-r border-zinc-800 bg-zinc-950 sm:static sm:shrink-0"
+            className="shadow-float absolute inset-y-0 left-0 z-20 flex w-64 max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--panel)] sm:static sm:shadow-none sm:shrink-0"
           >
-            <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-[11px] text-zinc-400">
-              <span>{filteredNodeList.length} matching files</span>
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
+              <span className="tabular-nums">{filteredNodeList.length} matching files</span>
               <button
                 type="button"
                 onClick={() => setListOpen(false)}
                 aria-label="Close node list"
-                className="flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:text-zinc-100"
+                className="flex h-8 w-8 items-center justify-center rounded text-[var(--muted)] hover:text-[var(--text)]"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
-            <ul className="flex-1 divide-y divide-zinc-800/60 overflow-y-auto">
+            <ul className="flex-1 divide-y divide-[var(--border)] overflow-y-auto">
               {filteredNodeList.length === 0 ? (
-                <li className="p-3 text-xs text-zinc-400">No files match the current filter.</li>
+                <li className="p-3 text-xs text-[var(--muted)]">No files match the current filter.</li>
               ) : (
                 filteredNodeList.map((n) => {
                   const r = riskByPath.get(n.path);
@@ -772,14 +1113,14 @@ export function GraphView({
                       <button
                         type="button"
                         onClick={() => onSelectPath(n.path)}
-                        className={`flex min-h-[36px] w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors duration-150 ${
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors duration-150 ${
                           active
-                            ? 'bg-sky-500/15 text-sky-300'
-                            : 'text-zinc-300 hover:bg-zinc-900'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'text-[var(--text)] hover:bg-[var(--raised)]'
                         }`}
                       >
-                        <span className="truncate font-mono text-[11px]">{n.path}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-zinc-400 tabular-nums">
+                        <span className="truncate font-mono text-xs">{n.path}</span>
+                        <span className="shrink-0 font-mono text-xs text-[var(--muted)] tabular-nums">
                           {r?.score ?? 0}
                         </span>
                       </button>
@@ -798,7 +1139,7 @@ export function GraphView({
             data-node-count={graph.nodes.length}
             data-selected-node={selectedPath ?? ''}
             role="img"
-            aria-label={`Interactive dependency graph with ${graph.nodes.length} files and ${graph.edges.length} internal imports. Use the Node list button or Risk table for keyboard selection.`}
+            aria-label={`Interactive dependency graph with ${graph.nodes.length} files and ${graph.edges.length} internal imports. Use the Node list button or Riskiest table for keyboard selection.`}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -810,23 +1151,23 @@ export function GraphView({
           <div
             role="toolbar"
             aria-label="Graph view controls"
-            className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950/95 p-1"
+            className="shadow-float absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--panel)] p-1"
           >
             <button
               type="button"
               onClick={cycleLabelMode}
               aria-label={`Cycle graph labels (currently ${labelMode})`}
-              className="flex h-8 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] font-medium text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7"
+              className="flex h-9 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium text-[var(--text)] transition-colors duration-150 hover:bg-[var(--raised)] sm:h-7"
             >
-              <Tag className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+              <Tag className="h-3.5 w-3.5 text-[var(--muted)]" aria-hidden="true" />
               <span>Labels: {labelMode}</span>
             </button>
-            <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
+            <div className="h-4 w-px bg-[var(--border)]" aria-hidden="true" />
             <button
               type="button"
               onClick={() => zoomBy(1.22)}
               aria-label="Zoom in graph"
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7 sm:w-7"
+              className="flex h-9 w-9 items-center justify-center rounded text-[var(--text)] transition-colors duration-150 hover:bg-[var(--raised)] sm:h-7 sm:w-7"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -834,7 +1175,7 @@ export function GraphView({
               type="button"
               onClick={() => zoomBy(0.82)}
               aria-label="Zoom out graph"
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7 sm:w-7"
+              className="flex h-9 w-9 items-center justify-center rounded text-[var(--text)] transition-colors duration-150 hover:bg-[var(--raised)] sm:h-7 sm:w-7"
             >
               <Minus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -842,7 +1183,7 @@ export function GraphView({
               type="button"
               onClick={fitView}
               aria-label="Fit graph to view"
-              className="flex h-8 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] font-medium text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7"
+              className="flex h-9 items-center gap-1 whitespace-nowrap rounded px-2.5 text-xs font-medium text-[var(--text)] transition-colors duration-150 hover:bg-[var(--raised)] sm:h-7"
             >
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
               <span>Fit</span>
@@ -850,9 +1191,9 @@ export function GraphView({
           </div>
 
           {hoveredPath && (
-            <div className="pointer-events-none absolute top-3 left-3 max-w-xs truncate rounded-md border border-zinc-700 bg-zinc-950/95 px-2.5 py-1 font-mono text-[11px] text-zinc-100">
+            <div className="shadow-float pointer-events-none absolute top-3 left-3 max-w-xs truncate rounded-md border border-[var(--border-strong)] bg-[var(--raised)] px-2.5 py-1 font-mono text-xs text-[var(--text)] tabular-nums">
               {hoveredPath}
-              <span className="ml-2 text-zinc-400 tabular-nums">
+              <span className="ml-2 text-[var(--muted)]">
                 score {riskByPath.get(hoveredPath)?.score ?? 0}
               </span>
             </div>
@@ -861,38 +1202,48 @@ export function GraphView({
           {zoomHintVisible && (
             <div
               role="status"
-              className="pointer-events-none absolute top-3 right-3 rounded-md border border-zinc-700 bg-zinc-950/95 px-2.5 py-1 text-[11px] text-zinc-300"
+              className="shadow-float pointer-events-none absolute top-3 right-3 rounded-md border border-[var(--border-strong)] bg-[var(--raised)] px-2.5 py-1 text-xs text-[var(--text)]"
             >
-              Hold <kbd className="font-mono text-sky-400">Ctrl</kbd> /{' '}
-              <kbd className="font-mono text-sky-400">⌘</kbd> + scroll to zoom
+              Hold <kbd className="font-mono text-[var(--accent)]">Ctrl</kbd> /{' '}
+              <kbd className="font-mono text-[var(--accent)]">⌘</kbd> + scroll to zoom
             </div>
           )}
         </div>
       </div>
 
       {/* Compact legend footer */}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-zinc-800 bg-zinc-900/40 px-3 py-1.5 text-[11px] text-zinc-400">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--border)] bg-[var(--panel)] px-3 py-2 text-xs text-[var(--muted)]">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full border-2 border-red-500 bg-zinc-900" aria-hidden="true" />
+            <span
+              className="h-2.5 w-2.5 rounded-full border-2 border-[var(--risk-high)] bg-[var(--bg)]"
+              aria-hidden="true"
+            />
             High (65–100)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full border-2 border-amber-500 bg-zinc-900" aria-hidden="true" />
+            <span
+              className="h-2.5 w-2.5 rounded-full border-2 border-[var(--risk-med)] bg-[var(--bg)]"
+              aria-hidden="true"
+            />
             Med (35–64)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full border-2 border-emerald-500 bg-zinc-900" aria-hidden="true" />
+            <span
+              className="h-2.5 w-2.5 rounded-full border-2 border-[var(--risk-low)] bg-[var(--bg)]"
+              aria-hidden="true"
+            />
             Low (0–34)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-3 w-3 rounded-full border border-dashed border-red-500" aria-hidden="true" />
+            <span
+              className="h-3 w-3 rounded-full border border-dashed border-[var(--accent)]"
+              aria-hidden="true"
+            />
             Cycle
           </span>
         </div>
-        <span className="text-zinc-400">
-          Size = LOC · Drag to pan · Ctrl/⌘ + scroll to zoom · Click node to inspect
-        </span>
+        <span>Size = LOC · Drag to pan · Ctrl/⌘ + scroll to zoom · Click node to inspect</span>
       </div>
     </section>
   );

@@ -1,0 +1,300 @@
+import { strToU8, zipSync } from 'fflate';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  analyzeKnipLite,
+  analyzeLocalEntries,
+  analyzeZipArrayBuffer,
+  buildAnalysisReport,
+  buildSamplePrBlastReport,
+  checkOsvVulnerabilities,
+  evaluateBoundaryPresets,
+  parseBoundaryRulesParam,
+  parseDeclaredSemver,
+  parseGitHubInput,
+  parseGitHubPrUrl,
+  sanitizeRelativePath,
+  serializeBoundaryRulesParam,
+  type SourceFile,
+} from './index';
+
+describe('Phase 3 analyzers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('parses GitHub PR URLs and shorthands accurately', () => {
+    expect(parseGitHubPrUrl('https://github.com/facebook/react/pull/31415')).toEqual({
+      owner: 'facebook',
+      repo: 'react',
+      pullNumber: 31415,
+    });
+    expect(parseGitHubPrUrl('https://github.com/vercel/next.js/pull/70001/files')).toEqual({
+      owner: 'vercel',
+      repo: 'next.js',
+      pullNumber: 70001,
+    });
+    expect(parseGitHubPrUrl('colinhacks/zod#4120')).toEqual({
+      owner: 'colinhacks',
+      repo: 'zod',
+      pullNumber: 4120,
+    });
+    expect(parseGitHubInput('owner/repo/pull/99')).toEqual({
+      kind: 'pr',
+      target: { owner: 'owner', repo: 'repo', pullNumber: 99 },
+    });
+    expect(parseGitHubInput('owner/repo')).toEqual({
+      kind: 'repo',
+      target: { owner: 'owner', repo: 'repo' },
+    });
+    expect(parseGitHubPrUrl('https://gitlab.com/org/repo/pull/10')).toBeNull();
+  });
+
+  it('computes PR blast radius ranked by risk and identifies touched cycles', () => {
+    const { report, prBlast } = buildSamplePrBlastReport();
+
+    expect(prBlast.pr.number).toBe(42);
+    expect(prBlast.changedPathsInGraph).toEqual(['src/orders.ts', 'src/utils/currency.ts']);
+    expect(prBlast.totalAffectedCount).toBeGreaterThanOrEqual(4);
+    expect(prBlast.cyclesTouched.length).toBe(1);
+    expect(prBlast.cyclesTouched[0]?.files).toEqual(['src/orders.ts', 'src/payments.ts']);
+
+    const prAudit = analyzeKnipLite(report);
+    expect(prAudit.packageManifestFound).toBe(true);
+    expect(prAudit.unusedDependencies.map((d) => d.name)).toContain('lodash');
+
+    // Ranked descending by riskScore
+    for (let i = 1; i < prBlast.blastRadius.length; i += 1) {
+      expect(prBlast.blastRadius[i - 1]!.riskScore).toBeGreaterThanOrEqual(
+        prBlast.blastRadius[i]!.riskScore
+      );
+    }
+
+    expect(prBlast.shareSummaryMarkdown).toContain('PR #42 Blast Radius');
+    expect(prBlast.shareSummaryMarkdown).toContain('cycle-1');
+  });
+
+  it('audits unused exports and unused/unlisted package.json dependencies (Knip-lite)', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/index.ts',
+        language: 'typescript',
+        sizeBytes: 120,
+        content: `import { usedFn } from './service';\nimport chalk from 'chalk';\nexport const main = () => chalk.green(usedFn());`,
+      },
+      {
+        path: 'src/service.ts',
+        language: 'typescript',
+        sizeBytes: 160,
+        content: `export function usedFn() { return 'ok'; }\nexport function unusedHelper() { return 'nope'; }\nexport interface DeadConfig { a: string; }\n`,
+      },
+    ];
+
+    const pkgJson = JSON.stringify({
+      name: 'demo-app',
+      dependencies: {
+        axios: '^1.7.0',
+      },
+      devDependencies: {
+        vitest: '^2.0.0',
+      },
+    });
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'demo',
+        fullName: 'acme/demo',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/demo',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 2,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+      packageJson: pkgJson,
+    });
+
+    const audit = analyzeKnipLite(report);
+    expect(audit.unusedExports.map((e) => e.symbol)).toEqual(['unusedHelper', 'DeadConfig']);
+    expect(audit.unusedDependencies.map((d) => d.name)).toEqual(['axios']);
+    expect(audit.unlistedPackages.map((p) => p.name)).toEqual(['chalk']);
+    expect(audit.heuristicNotes.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('evaluates layered, cross-feature, and test->src boundary rule presets with URL params', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/utils/format.ts',
+        language: 'typescript',
+        sizeBytes: 100,
+        content: `import { Button } from '../components/Button';\nexport const fmt = () => Button();`,
+      },
+      {
+        path: 'src/components/Button.tsx',
+        language: 'typescript',
+        sizeBytes: 80,
+        content: `export const Button = () => 'btn';`,
+      },
+      {
+        path: 'src/features/auth/login.ts',
+        language: 'typescript',
+        sizeBytes: 120,
+        content: `import { invoice } from '../billing/invoice';\nexport const login = () => invoice();`,
+      },
+      {
+        path: 'src/features/billing/invoice.ts',
+        language: 'typescript',
+        sizeBytes: 100,
+        content: `import { mockUser } from '../../__tests__/fixtures.test';\nexport const invoice = () => mockUser();`,
+      },
+      {
+        path: 'src/__tests__/fixtures.test.ts',
+        language: 'typescript',
+        sizeBytes: 80,
+        content: `export const mockUser = () => ({ id: 1 });`,
+      },
+    ];
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'rules-app',
+        fullName: 'acme/rules-app',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/rules-app',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 2,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+    });
+
+    const parsedParams = parseBoundaryRulesParam('layered,no-test-leaks,bogus');
+    expect(parsedParams).toEqual(['layered', 'no-test-leaks']);
+    expect(serializeBoundaryRulesParam(['layered', 'feature-isolation'])).toBe(
+      'layered,feature-isolation'
+    );
+
+    const boundaries = evaluateBoundaryPresets(report.graph, [
+      'layered',
+      'feature-isolation',
+      'no-test-leaks',
+    ]);
+    expect(boundaries.countsByPreset.layered).toBe(1);
+    expect(boundaries.countsByPreset['feature-isolation']).toBe(1);
+    expect(boundaries.countsByPreset['no-test-leaks']).toBe(1);
+    expect(boundaries.violations.length).toBe(3);
+  });
+
+  it('analyzes local zip archives and folder entries cleanly with zip-slip protection', async () => {
+    expect(sanitizeRelativePath('../etc/passwd')).toBeNull();
+    expect(sanitizeRelativePath('src/../../secret.ts')).toBeNull();
+    expect(sanitizeRelativePath('/src/index.ts')).toBe('src/index.ts');
+
+    const zipBytes = zipSync({
+      'my-repo-main/package.json': strToU8(
+        JSON.stringify({ name: 'my-repo', dependencies: { zod: '^3.23.0' } })
+      ),
+      'my-repo-main/src/index.ts': strToU8(
+        `import { z } from 'zod';\nimport { helper } from './helper';\nexport const run = () => z.string().parse(helper());`
+      ),
+      'my-repo-main/src/helper.ts': strToU8(`export const helper = () => 'hi';`),
+      'my-repo-main/node_modules/bad/index.js': strToU8(`module.exports = {};`),
+    });
+
+    const ab = zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength);
+    const zipReport = await analyzeZipArrayBuffer(ab as ArrayBuffer, 'my-repo-main.zip');
+
+    expect(zipReport.repo.sourceKind).toBe('local-zip');
+    expect(zipReport.summary.analyzedFiles).toBe(2);
+    expect(zipReport.notices[0]).toContain('private code never leaves your machine');
+    expect(zipReport.graph.externalPackages).toEqual([{ name: 'zod', count: 1 }]);
+
+    const folderReport = await analyzeLocalEntries(
+      [
+        {
+          path: 'src/app.py',
+          sizeBytes: 32,
+          readText: async () => `import os\nprint(os.name)\n`,
+        },
+      ],
+      'py-local',
+      'local-folder'
+    );
+    expect(folderReport.repo.sourceKind).toBe('local-folder');
+    expect(folderReport.summary.languages.python).toBe(1);
+  });
+
+  it('checks OSV.dev vulnerabilities and fails silently when offline', async () => {
+    expect(parseDeclaredSemver('^4.17.20')).toBe('4.17.20');
+    expect(parseDeclaredSemver('~1.2.3')).toBe('1.2.3');
+    expect(parseDeclaredSemver('workspace:*')).toBeNull();
+
+    const deps = [
+      {
+        name: 'lodash',
+        declaredVersion: '^4.17.20',
+        section: 'dependencies' as const,
+        importCount: 1,
+        isLikelyTooling: false,
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('querybatch')) {
+          return new Response(
+            JSON.stringify({ results: [{ vulns: [{ id: 'GHSA-35jh-r3h4-6jhm' }] }] }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'GHSA-35jh-r3h4-6jhm',
+            summary: 'Command injection in lodash',
+            aliases: ['CVE-2021-23337'],
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const onlineResult = await checkOsvVulnerabilities(deps);
+    expect(onlineResult.status).toBe('checked');
+    expect(onlineResult.vulnerablePackageCount).toBe(1);
+    expect(onlineResult.vulnerabilitiesByPackage.lodash?.vulnerabilities[0]?.summary).toBe(
+      'Command injection in lodash'
+    );
+
+    // Offline / network error must fail silently without throwing
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      })
+    );
+
+    const offlineResult = await checkOsvVulnerabilities(deps);
+    expect(offlineResult.status).toBe('unavailable');
+    expect(offlineResult.vulnerablePackageCount).toBe(0);
+    expect(offlineResult.vulnerabilitiesByPackage).toEqual({});
+  });
+});

@@ -10,6 +10,7 @@ import {
   type AnalysisProgress,
   type AnalysisReport,
   type RepoInfo,
+  type RepoTarget,
   type SkippedFileNote,
   type SourceFile,
   type SupportedLanguage,
@@ -181,7 +182,7 @@ function formatResetTime(resetHeader: string | null): string | undefined {
   return `${resetDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (in ~${diffMin} min)`;
 }
 
-function buildRateLimitError(response: Response, hasToken: boolean): AnalyzerError {
+export function buildRateLimitError(response: Response, hasToken: boolean): AnalyzerError {
   const resetAt = formatResetTime(response.headers.get('x-ratelimit-reset'));
   const retryAfter = response.headers.get('retry-after');
   const resetClause = resetAt
@@ -259,7 +260,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function fetchWithRetry(
+export async function fetchWithRetry(
   url: string,
   options: {
     headers?: Record<string, string>;
@@ -368,12 +369,18 @@ export async function analyzeGitHubRepo(
   rawUrl: string,
   options: AnalyzeGitHubOptions = {}
 ): Promise<AnalysisReport> {
+  options.onProgress?.({ phase: 'validating', message: 'Validating GitHub repository URL...' });
+  const target = parseGitHubRepoUrl(rawUrl);
+  return analyzeGitHubRepoTarget(target, options);
+}
+
+export async function analyzeGitHubRepoTarget(
+  target: RepoTarget,
+  options: AnalyzeGitHubOptions & { sourceKind?: RepoInfo['sourceKind'] } = {}
+): Promise<AnalysisReport> {
   const { signal, onProgress } = options;
   const trimmedToken = options.token?.trim() ?? '';
   const hasToken = trimmedToken.length > 0;
-
-  onProgress?.({ phase: 'validating', message: 'Validating GitHub repository URL...' });
-  const target = parseGitHubRepoUrl(rawUrl);
 
   const apiHeaders: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -458,6 +465,7 @@ export async function analyzeGitHubRepo(
     analyzedBranch: branch,
     url: meta.html_url,
     isSample: false,
+    sourceKind: options.sourceKind ?? 'github',
     stars: meta.stargazers_count ?? null,
     language: meta.language ?? null,
     sizeKb: meta.size ?? null,
@@ -543,6 +551,11 @@ export async function analyzeGitHubRepo(
   // 3. Filter and prioritize source files
   const skipped: SkippedFileNote[] = [];
   const candidates: Array<{ path: string; sizeBytes: number; language: SupportedLanguage }> = [];
+
+  // Capture optional root package.json for dependency & vulnerability auditing
+  const hasRootPackageJson = blobs.some(
+    (b) => b.path === 'package.json' && (b.size ?? 0) <= MAX_FILE_SIZE_BYTES
+  );
 
   for (const blob of blobs) {
     const skipReason = shouldSkipPath(blob.path);
@@ -679,6 +692,28 @@ export async function analyzeGitHubRepo(
     );
   }
 
+  let packageJson: string | null = null;
+  if (hasRootPackageJson) {
+    try {
+      const pkgUrl = `https://raw.githubusercontent.com/${encodeURIComponent(meta.owner.login)}/${encodeURIComponent(meta.name)}/${encodePathSegments(branch)}/package.json`;
+      const pkgRes = await fetchWithRetry(pkgUrl, {
+        signal,
+        retries: 0,
+        hasToken: false,
+        isApi: false,
+      });
+      if (pkgRes.ok) {
+        const txt = await pkgRes.text();
+        if (txt.length <= MAX_FILE_SIZE_BYTES) {
+          packageJson = txt;
+        }
+      }
+    } catch (err) {
+      if (err instanceof AnalyzerError && err.code === 'ABORTED') throw err;
+      // Optional manifest; never fail repository analysis if package.json fetch fails
+    }
+  }
+
   onProgress?.({
     phase: 'analyzing',
     message: `Parsing imports and computing dependency graph for ${sourceFiles.length} files...`,
@@ -693,6 +728,7 @@ export async function analyzeGitHubRepo(
     skipped,
     notices,
     isPartial,
+    packageJson,
   });
 
   onProgress?.({

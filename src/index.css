@@ -1,25 +1,87 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0A0C10;
+  --panel: #10131A;
+  --raised: #161B24;
+  --border: #1F2632;
+  --border-strong: #2C3647;
+  --text: #E6EAF2;
+  --muted: #8B94A7;
+  --accent: #22D3EE;
+  --accent-fg: #06131A;
+  --accent-soft: rgba(34, 211, 238, 0.12);
+  --risk-high: #F87171;
+  --risk-med: #FBBF24;
+  --risk-low: #34D399;
+  --risk-high-soft: rgba(248, 113, 113, 0.10);
+  --risk-med-soft: rgba(251, 191, 36, 0.10);
+  --btn-primary-bg: #E6EAF2;
+  --btn-primary-fg: #0A0C10;
+  --btn-primary-hover: #FFFFFF;
+  --canvas-bg: #0A0C10;
+  --canvas-grid: #19202C;
+  --canvas-edge: #2A3343;
+  --canvas-edge-active: #E6EAF2;
+  --canvas-node-fill: #10131A;
+  --canvas-node-selected: #13222B;
+  --canvas-label-bg: rgba(10, 12, 16, 0.90);
+  --canvas-label-text: #D6DEEB;
+  --shadow-float: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F6F8FA;
+  --panel: #FFFFFF;
+  --raised: #EEF2F6;
+  --border: #D8E0EA;
+  --border-strong: #BAC6D6;
+  --text: #0F172A;
+  --muted: #475569;
+  --accent: #0E7490;
+  --accent-fg: #FFFFFF;
+  --accent-soft: rgba(14, 116, 144, 0.10);
+  --risk-high: #DC2626;
+  --risk-med: #B45309;
+  --risk-low: #047857;
+  --risk-high-soft: rgba(220, 38, 38, 0.08);
+  --risk-med-soft: rgba(180, 83, 9, 0.08);
+  --btn-primary-bg: #0F172A;
+  --btn-primary-fg: #F8FAFC;
+  --btn-primary-hover: #1E293B;
+  --canvas-bg: #F8FAFC;
+  --canvas-grid: #DCE4EE;
+  --canvas-edge: #C3CEDD;
+  --canvas-edge-active: #0F172A;
+  --canvas-node-fill: #FFFFFF;
+  --canvas-node-selected: #ECFEFF;
+  --canvas-label-bg: rgba(255, 255, 255, 0.92);
+  --canvas-label-text: #1E293B;
+  --shadow-float: 0 10px 26px rgba(15, 23, 42, 0.12);
 }
 
 @layer base {
   html {
-    color-scheme: dark;
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--bg);
+    color: var(--text);
     font-family: var(--font-sans);
-    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
     margin: 0;
     min-height: 100vh;
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: var(--bg);
+    color: var(--text);
+    font-size: 14px;
   }
 
   button,
@@ -27,17 +89,21 @@
   input,
   select,
   summary {
-    outline-color: #38bdf8;
+    outline-color: var(--accent);
   }
 
   :focus-visible {
-    outline: 2px solid #38bdf8;
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.shadow-float {
+  box-shadow: var(--shadow-float);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -57,14 +123,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #09090b;
+  background: var(--bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: var(--border-strong);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: var(--muted);
 }

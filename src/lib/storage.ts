@@ -1,6 +1,9 @@
+import type { RepoChurnData } from '../analyzer/churn';
 import type { AnalysisReport } from '../analyzer/types';
 
 const HISTORY_KEY = 'repo-xray:recent-analyses:v1';
+const CHURN_KEY_PREFIX = 'repo-xray:churn:v1:';
+const CHURN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_HISTORY_ITEMS = 8;
 
 export interface HistoryEntry {
@@ -105,7 +108,54 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function safeFilename(fullName: string, ext: 'json' | 'md'): string {
+export function safeFilename(
+  fullName: string,
+  ext: 'json' | 'md' | 'svg' | 'mmd' | 'png' | 'txt'
+): string {
   const slug = fullName.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'report';
   return `repo-xray-${slug}.${ext}`;
 }
+
+function churnStorageKey(fullName: string, branch: string): string {
+  return `${CHURN_KEY_PREFIX}${fullName.toLowerCase()}@${branch}`;
+}
+
+export function loadCachedChurn(fullName: string, branch: string): RepoChurnData | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(churnStorageKey(fullName, branch));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RepoChurnData;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.fetchedAt !== 'string' ||
+      typeof parsed.commitsSampled !== 'number' ||
+      !parsed.files ||
+      typeof parsed.files !== 'object'
+    ) {
+      return null;
+    }
+    const age = Date.now() - new Date(parsed.fetchedAt).getTime();
+    if (!Number.isFinite(age) || age < 0 || age > CHURN_CACHE_TTL_MS) {
+      window.localStorage.removeItem(churnStorageKey(fullName, branch));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedChurn(data: RepoChurnData): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      churnStorageKey(data.repoFullName, data.branch),
+      JSON.stringify(data)
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions safely
+  }
+}
+

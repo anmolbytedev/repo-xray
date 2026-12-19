@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { AnalyzerError, type RepoTarget } from './types';
+import {
+  AnalyzerError,
+  type ParsedGitHubInput,
+  type PrTarget,
+  type RepoTarget,
+} from './types';
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
 const REPO_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
@@ -21,14 +26,132 @@ const RepoTargetSchema = z.object({
     .optional(),
 });
 
+const PrTargetSchema = z.object({
+  owner: z.string().regex(SEGMENT_PATTERN, 'Invalid GitHub owner name.'),
+  repo: z
+    .string()
+    .regex(REPO_PATTERN, 'Invalid GitHub repository name.')
+    .refine((name) => name !== '.' && name !== '..', 'Invalid repository name.'),
+  pullNumber: z.number().int().min(1).max(9_999_999),
+});
+
 const RawInputSchema = z
   .string()
   .trim()
-  .min(1, 'Enter a GitHub repository URL or owner/repo.')
+  .min(1, 'Enter a GitHub repository URL, PR URL, or owner/repo.')
   .max(500, 'Input is too long.');
 
 function normalizeRepoName(rawRepo: string): string {
   return rawRepo.replace(/\.git$/i, '');
+}
+
+/**
+ * Parses and strictly validates a public GitHub PR reference.
+ * Accepts:
+ * - https://github.com/owner/repo/pull/123 (optional /files, /commits, /checks)
+ * - github.com/owner/repo/pull/123
+ * - owner/repo/pull/123
+ * - owner/repo#123
+ */
+export function parseGitHubPrUrl(rawInput: string): PrTarget | null {
+  const inputResult = RawInputSchema.safeParse(rawInput);
+  if (!inputResult.success) return null;
+  const trimmed = inputResult.data;
+
+  if (/^(javascript|data|vbscript|file|ftp|ssh|git):/i.test(trimmed)) {
+    return null;
+  }
+
+  // Shorthand owner/repo#123
+  const hashMatch = trimmed.match(/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/);
+  if (hashMatch) {
+    const owner = hashMatch[1] ?? '';
+    const repo = normalizeRepoName(hashMatch[2] ?? '');
+    const pullNumber = Number(hashMatch[3]);
+    if (/\.(com|org|net|io|dev|co|edu|gov|ai|app|me)$/i.test(owner)) {
+      return null;
+    }
+    const parsed = PrTargetSchema.safeParse({ owner, repo, pullNumber });
+    if (!parsed.success) {
+      throw new AnalyzerError(
+        'INVALID_URL',
+        parsed.error.issues[0]?.message ?? 'Invalid GitHub pull request reference.'
+      );
+    }
+    return parsed.data;
+  }
+
+  // Shorthand owner/repo/pull/123
+  if (!trimmed.includes('://') && !trimmed.includes('\\')) {
+    const barePrMatch = trimmed.match(
+      /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d+)(?:\/(?:files|commits|checks))?\/?$/i
+    );
+    if (barePrMatch) {
+      const owner = barePrMatch[1] ?? '';
+      const repo = normalizeRepoName(barePrMatch[2] ?? '');
+      const pullNumber = Number(barePrMatch[3]);
+      if (!/\.(com|org|net|io|dev|co|edu|gov|ai|app|me)$/i.test(owner)) {
+        const parsed = PrTargetSchema.safeParse({ owner, repo, pullNumber });
+        if (!parsed.success) {
+          throw new AnalyzerError(
+            'INVALID_URL',
+            parsed.error.issues[0]?.message ?? 'Invalid GitHub pull request reference.'
+          );
+        }
+        return parsed.data;
+      }
+    }
+  }
+
+  let candidate = trimmed;
+  if (!candidate.includes('://') && !candidate.includes('\\')) {
+    if (/^(?:www\.)?github\.com\//i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    } else {
+      return null;
+    }
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsedUrl.protocol !== 'https:') return null;
+  const host = parsedUrl.hostname.toLowerCase();
+  if (host !== 'github.com' && host !== 'www.github.com') return null;
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.port) return null;
+
+  const segments = parsedUrl.pathname
+    .split('/')
+    .map((s) => decodeURIComponentSafe(s))
+    .filter((s) => s.length > 0);
+
+  if (segments.length >= 4 && segments[2] === 'pull' && /^\d+$/.test(segments[3] ?? '')) {
+    const owner = segments[0] ?? '';
+    const repo = normalizeRepoName(segments[1] ?? '');
+    const pullNumber = Number(segments[3]);
+    const result = PrTargetSchema.safeParse({ owner, repo, pullNumber });
+    if (!result.success) {
+      throw new AnalyzerError(
+        'INVALID_URL',
+        result.error.issues[0]?.message ?? 'Invalid GitHub pull request reference.'
+      );
+    }
+    return result.data;
+  }
+
+  return null;
+}
+
+export function parseGitHubInput(rawInput: string): ParsedGitHubInput {
+  const prTarget = parseGitHubPrUrl(rawInput);
+  if (prTarget) {
+    return { kind: 'pr', target: prTarget };
+  }
+  return { kind: 'repo', target: parseGitHubRepoUrl(rawInput) };
 }
 
 /**
@@ -158,7 +281,7 @@ export function parseGitHubRepoUrl(rawInput: string): RepoTarget {
     } else {
       throw new AnalyzerError(
         'INVALID_URL',
-        'Unsupported GitHub path. Pass the repository root or a /tree/<branch> URL.'
+        'Unsupported GitHub path. Pass the repository root, /tree/<branch>, or /pull/<number> URL.'
       );
     }
   }

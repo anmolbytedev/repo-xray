@@ -17,6 +17,18 @@ export interface RepoTarget {
   branch?: string;
 }
 
+export interface PrTarget {
+  owner: string;
+  repo: string;
+  pullNumber: number;
+}
+
+export type ParsedGitHubInput =
+  | { kind: 'repo'; target: RepoTarget }
+  | { kind: 'pr'; target: PrTarget };
+
+export type RepoSourceKind = 'github' | 'github-pr' | 'local-folder' | 'local-zip' | 'sample';
+
 export interface RepoInfo {
   owner: string;
   name: string;
@@ -26,6 +38,7 @@ export interface RepoInfo {
   analyzedBranch: string;
   url: string;
   isSample: boolean;
+  sourceKind?: RepoSourceKind;
   stars: number | null;
   language: string | null;
   sizeKb: number | null;

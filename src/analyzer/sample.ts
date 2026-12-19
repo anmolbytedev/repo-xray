@@ -10,10 +10,59 @@ export const SAMPLE_REPO_INFO: RepoInfo = {
   analyzedBranch: 'main',
   url: 'https://github.com/sample/sample-shop',
   isSample: true,
+  sourceKind: 'sample',
   stars: null,
   language: 'TypeScript',
   sizeKb: 12,
   updatedAt: null,
+};
+
+export const SAMPLE_PACKAGE_JSON = JSON.stringify(
+  {
+    name: 'sample-shop',
+    version: '1.2.0',
+    private: true,
+    dependencies: {
+      lodash: '^4.17.21',
+    },
+    devDependencies: {
+      typescript: '^5.6.0',
+      vitest: '^2.1.0',
+    },
+  },
+  null,
+  2
+);
+
+export const SAMPLE_PR_FIXTURE = {
+  meta: {
+    number: 42,
+    title: 'feat(orders): refine VIP discount currency rounding in orders & currency',
+    url: 'https://github.com/sample/sample-shop/pull/42',
+    state: 'open' as const,
+    author: 'alex-dev',
+    baseBranch: 'main',
+    headBranch: 'feat/vip-currency-rounding',
+    headSha: 'sample42head',
+    headRepoFullName: 'sample/sample-shop',
+    changedFilesCount: 2,
+    additions: 28,
+    deletions: 9,
+  },
+  files: [
+    {
+      path: 'src/utils/currency.ts',
+      status: 'modified' as const,
+      additions: 16,
+      deletions: 4,
+    },
+    {
+      path: 'src/orders.ts',
+      status: 'modified' as const,
+      additions: 12,
+      deletions: 5,
+    },
+  ],
 };
 
 function makeFile(path: string, content: string): SourceFile {

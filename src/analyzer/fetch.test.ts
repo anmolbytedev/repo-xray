@@ -112,14 +112,24 @@ describe('analyzeGitHubRepo (mocked fetch)', () => {
             private: false,
           });
         }
-        if (url === 'https://api.github.com/repos/acme/app/git/trees/feature%2Fx?recursive=1') {
+        if (url === 'https://api.github.com/repos/acme/app/git/trees/feature/x?recursive=1') {
           return jsonResponse({
             truncated: false,
-            tree: [{ path: 'src/main.ts', type: 'blob', size: 42 }],
+            tree: [
+              { path: 'src/main.ts', type: 'blob', size: 42 },
+              { path: 'src/index.css', type: 'blob', size: 28 },
+              { path: 'package.json', type: 'blob', size: 45 },
+            ],
           });
         }
         if (url === 'https://raw.githubusercontent.com/acme/app/feature/x/src/main.ts') {
           return textResponse(`export const boot = () => 'ok';`);
+        }
+        if (url === 'https://raw.githubusercontent.com/acme/app/feature/x/src/index.css') {
+          return textResponse(`@import "tailwindcss";\n`);
+        }
+        if (url === 'https://raw.githubusercontent.com/acme/app/feature/x/package.json') {
+          return textResponse(JSON.stringify({ name: 'app', dependencies: { tailwindcss: '^4.0.0' } }));
         }
         return new Response('Not Found', { status: 404 });
       })
@@ -128,10 +138,62 @@ describe('analyzeGitHubRepo (mocked fetch)', () => {
     const report = await analyzeGitHubRepo('https://github.com/acme/app/tree/feature/x');
     expect(report.repo.analyzedBranch).toBe('feature/x');
     expect(requestedUrls).toContain(
-      'https://api.github.com/repos/acme/app/git/trees/feature%2Fx?recursive=1'
+      'https://api.github.com/repos/acme/app/git/trees/feature/x?recursive=1'
     );
     expect(requestedUrls).toContain(
       'https://raw.githubusercontent.com/acme/app/feature/x/src/main.ts'
+    );
+    const cssSkip = report.skipped.find((s) => s.path === 'src/index.css');
+    const pkgSkip = report.skipped.find((s) => s.path === 'package.json');
+    expect(cssSkip?.reason).toBe('Used for dependency audit only');
+    expect(pkgSkip?.reason).toBe('Used for dependency audit only');
+  });
+
+  it('falls back to /branches/{branch} -> tree SHA when /git/trees/{branch} with slashes returns 404', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url === 'https://api.github.com/repos/acme/app') {
+          return jsonResponse({
+            name: 'app',
+            full_name: 'acme/app',
+            owner: { login: 'acme' },
+            default_branch: 'main',
+            html_url: 'https://github.com/acme/app',
+            private: false,
+          });
+        }
+        if (url === 'https://api.github.com/repos/acme/app/git/trees/release/v2?recursive=1') {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (url === 'https://api.github.com/repos/acme/app/branches/release/v2') {
+          return jsonResponse({
+            name: 'release/v2',
+            commit: { sha: 'commit123', commit: { tree: { sha: 'treesha999' } } },
+          });
+        }
+        if (url === 'https://api.github.com/repos/acme/app/git/trees/treesha999?recursive=1') {
+          return jsonResponse({
+            truncated: false,
+            tree: [{ path: 'src/index.ts', type: 'blob', size: 30 }],
+          });
+        }
+        if (url === 'https://raw.githubusercontent.com/acme/app/release/v2/src/index.ts') {
+          return textResponse(`export const v = 2;`);
+        }
+        return new Response('Not Found', { status: 404 });
+      })
+    );
+
+    const report = await analyzeGitHubRepo('https://github.com/acme/app/tree/release/v2');
+    expect(report.repo.analyzedBranch).toBe('release/v2');
+    expect(report.summary.analyzedFiles).toBe(1);
+    expect(requestedUrls).toContain('https://api.github.com/repos/acme/app/branches/release/v2');
+    expect(requestedUrls).toContain(
+      'https://api.github.com/repos/acme/app/git/trees/treesha999?recursive=1'
     );
   });
 

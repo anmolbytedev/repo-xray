@@ -32,7 +32,6 @@ interface PrBlastSectionProps {
   isLocal: boolean;
   prBlast: PrBlastReport | null;
   prLoading: boolean;
-  prError: string | null;
   highlightPrInGraph: boolean;
   onToggleHighlightPr: () => void;
   onAnalyzePr: (rawInput: string) => void;
@@ -47,7 +46,6 @@ export function PrBlastSection({
   isLocal,
   prBlast,
   prLoading,
-  prError,
   highlightPrInGraph,
   onToggleHighlightPr,
   onAnalyzePr,
@@ -141,15 +139,6 @@ export function PrBlastSection({
           )}
         </form>
       </div>
-
-      {prError && (
-        <div
-          role="alert"
-          className="rounded-md border border-[var(--risk-high)]/50 bg-[var(--bg)] px-3.5 py-2.5 text-xs text-[var(--risk-high)]"
-        >
-          {prError}
-        </div>
-      )}
 
       {!prBlast ? (
         <div className="rounded-md border border-[var(--border)] bg-[var(--bg)] px-4 py-6 text-center">
@@ -849,6 +838,13 @@ export function BoundariesSection({
             type="button"
             aria-pressed={highlightInGraph}
             disabled={boundaryReport.violations.length === 0}
+            title={
+              boundaryReport.violations.length === 0
+                ? 'No violations to highlight'
+                : highlightInGraph
+                  ? 'Clear boundary violation highlights'
+                  : 'Highlight boundary violations in graph'
+            }
             onClick={onToggleHighlight}
             className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-xs font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 sm:h-8 ${
               highlightInGraph
@@ -858,6 +854,9 @@ export function BoundariesSection({
           >
             {highlightInGraph ? 'Highlighting violations' : 'Highlight in graph'}
           </button>
+          {boundaryReport.violations.length === 0 && (
+            <span className="text-[11px] text-[var(--muted)]">No violations to highlight</span>
+          )}
 
           <button
             type="button"

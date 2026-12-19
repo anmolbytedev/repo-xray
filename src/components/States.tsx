@@ -95,8 +95,8 @@ export function EmptyState({
   };
 
   return (
-    <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col justify-between gap-6 px-4 py-6 sm:px-6 lg:py-8">
-      <div className="my-auto grid grid-cols-1 gap-8 lg:grid-cols-[1.04fr_1.06fr] lg:items-center lg:gap-10">
+    <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col justify-center gap-6 px-4 py-5 sm:px-6 lg:gap-7 lg:py-6">
+      <div className="grid grid-cols-1 gap-7 lg:grid-cols-[1.04fr_1.06fr] lg:items-center lg:gap-10">
         {/* Left: Headline, PR/Repo URL input, sample CTAs, private local dropzone, history */}
         <div className="min-w-0">
           <h1 className="max-w-xl text-[24px] leading-[1.18] font-semibold tracking-[-0.025em] text-[var(--text)] sm:text-[28px] [text-wrap:balance]">
@@ -184,8 +184,8 @@ export function EmptyState({
                 <span>Private code never leaves your machine</span>
               </div>
               <p className="mt-0.5 text-xs text-[var(--muted)]">
-                Drag &amp; drop a project folder or <span className="font-mono">.zip</span> archive
-                here to run the full analyzer offline.
+                Drag &amp; drop a folder or <span className="font-mono">.zip</span> — source files
+                stay in your browser; optional opt-in OSV checks send package names &amp; versions only.
               </p>
             </div>
 

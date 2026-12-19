@@ -99,16 +99,42 @@ function collectSecondaryDependencyUsages(
     }
   };
 
-  // 1. Scan package.json scripts for invoked packages/CLIs
+  // 1. Scan package.json scripts for invoked packages/CLIs.
+  // Scoped packages (e.g. @tailwindcss/vite, @types/node) must match their full scoped name
+  // or an explicit CLI-bin allowlist — never their bare second path segment ("vite", "node").
+  const SCOPED_CLI_BINS: Record<string, string[]> = {
+    '@biomejs/biome': ['biome'],
+    '@tailwindcss/cli': ['tailwindcss'],
+    '@playwright/test': ['playwright'],
+    '@playwright/cli': ['playwright-cli'],
+    '@storybook/cli': ['storybook'],
+    '@angular/cli': ['ng'],
+    '@vue/cli-service': ['vue-cli-service'],
+    '@nestjs/cli': ['nest'],
+  };
+
   const scriptValues = Object.values(scripts);
   if (scriptValues.length > 0) {
     const joinedScripts = scriptValues.join('\n');
     for (const pkg of declaredNames) {
-      const cliToken = pkg.startsWith('@') ? (pkg.split('/')[1] ?? pkg) : pkg;
-      const pkgRegex = new RegExp(`(?:^|[\\s/"';&=|])${escapeRegExp(pkg)}(?:$|[\\s/"';&=|@:])`, 'i');
-      const cliRegex = new RegExp(`(?:^|[\\s/"';&=|])${escapeRegExp(cliToken)}(?:$|[\\s/"';&=|@:])`, 'i');
-      if (pkgRegex.test(joinedScripts) || (cliToken.length >= 3 && cliRegex.test(joinedScripts))) {
+      const pkgRegex = new RegExp(
+        `(?:^|[\\s/"';&=|])${escapeRegExp(pkg)}(?:$|[\\s/"';&=|@:])`,
+        'i'
+      );
+      if (pkgRegex.test(joinedScripts)) {
         mark(pkg, 'scripts');
+        continue;
+      }
+      if (pkg.startsWith('@')) {
+        const bins = SCOPED_CLI_BINS[pkg] ?? [];
+        const matchedBin = bins.some((bin) =>
+          new RegExp(`(?:^|[\\s/"';&=|])${escapeRegExp(bin)}(?:$|[\\s/"';&=|@:])`, 'i').test(
+            joinedScripts
+          )
+        );
+        if (matchedBin) {
+          mark(pkg, 'scripts');
+        }
       }
     }
   }

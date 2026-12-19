@@ -473,19 +473,49 @@ export async function analyzeGitHubRepoTarget(
     updatedAt: meta.updated_at ?? null,
   };
 
-  // 2. Fetch recursive git tree
+  // 2. Fetch recursive git tree (preserve slash path segments for refs like feature/x and fall back via /branches/{branch} -> tree SHA if needed)
   onProgress?.({
     phase: 'tree',
     message: `Reading file tree on branch "${branch}"...`,
   });
 
-  const treeUrl = `${repoApiUrl}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
-  const treeResponse = await fetchWithRetry(treeUrl, {
+  const encodedBranchPath = encodePathSegments(branch);
+  let treeUrl = `${repoApiUrl}/git/trees/${encodedBranchPath}?recursive=1`;
+  let treeResponse = await fetchWithRetry(treeUrl, {
     headers: apiHeaders,
     signal,
     hasToken,
     isApi: true,
   });
+
+  if (treeResponse.status === 404 && branch.includes('/')) {
+    const branchMetaUrl = `${repoApiUrl}/branches/${encodedBranchPath}`;
+    const branchMetaRes = await fetchWithRetry(branchMetaUrl, {
+      headers: apiHeaders,
+      signal,
+      hasToken,
+      isApi: true,
+    });
+    if (branchMetaRes.ok) {
+      try {
+        const branchJson = (await branchMetaRes.json()) as {
+          commit?: { sha?: string; commit?: { tree?: { sha?: string } } };
+        };
+        const treeSha = branchJson.commit?.commit?.tree?.sha ?? branchJson.commit?.sha;
+        if (treeSha) {
+          treeUrl = `${repoApiUrl}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`;
+          treeResponse = await fetchWithRetry(treeUrl, {
+            headers: apiHeaders,
+            signal,
+            hasToken,
+            isApi: true,
+          });
+        }
+      } catch {
+        // Keep original 404 response handling below
+      }
+    }
+  }
 
   if (treeResponse.status === 409) {
     throw new AnalyzerError(
@@ -569,12 +599,30 @@ export async function analyzeGitHubRepoTarget(
     const sizeBytes = blob.size ?? 0;
     const language = detectLanguage(blob.path);
     if (!language) {
-      if (
-        isAuxiliaryAuditFile(blob.path) &&
-        sizeBytes <= MAX_FILE_SIZE_BYTES &&
-        auxiliaryCandidates.length < 30
-      ) {
-        auxiliaryCandidates.push(blob.path);
+      if (blob.path === 'package.json') {
+        skipped.push({
+          path: blob.path,
+          reason:
+            sizeBytes <= MAX_FILE_SIZE_BYTES
+              ? 'Used for dependency audit only'
+              : `Skipped (> 200 KB: ${Math.round(sizeBytes / 1024)} KB)`,
+        });
+        continue;
+      }
+      if (isAuxiliaryAuditFile(blob.path)) {
+        if (sizeBytes <= MAX_FILE_SIZE_BYTES && auxiliaryCandidates.length < 30) {
+          auxiliaryCandidates.push(blob.path);
+          skipped.push({ path: blob.path, reason: 'Used for dependency audit only' });
+        } else {
+          skipped.push({
+            path: blob.path,
+            reason:
+              sizeBytes > MAX_FILE_SIZE_BYTES
+                ? `Skipped (> 200 KB: ${Math.round(sizeBytes / 1024)} KB)`
+                : 'Auxiliary audit file cap reached',
+          });
+        }
+        continue;
       }
       skipped.push({ path: blob.path, reason: 'Unsupported file extension' });
       continue;

@@ -958,6 +958,18 @@ export function GraphView({
               </button>
             ))}
           </div>
+
+          {isFilteringActive && (
+            <span
+              role="status"
+              className="shrink-0 font-mono text-xs text-[var(--muted)] tabular-nums"
+            >
+              <span className="font-semibold text-[var(--accent)]">
+                {filteredNodeList.length}
+              </span>{' '}
+              matching {filteredNodeList.length === 1 ? 'file' : 'files'}
+            </span>
+          )}
         </div>
 
         <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">

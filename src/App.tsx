@@ -76,7 +76,6 @@ export default function App() {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const [prLoading, setPrLoading] = useState(false);
-  const [prError, setPrError] = useState<string | null>(null);
   const [boundaryRules, setBoundaryRules] = useState<BoundaryPresetId[]>(() => {
     if (typeof window === 'undefined') return ['layered', 'feature-isolation', 'no-test-leaks'];
     const params = new URLSearchParams(window.location.search);
@@ -131,7 +130,6 @@ export default function App() {
     async (focusPath?: string) => {
       const gen = cancelActiveAnalysis();
       setHasInputError(false);
-      setPrError(null);
       setRepoInput('sample/sample-shop');
       const { analyzeSampleRepo } = await import('./analyzer/report');
       if (gen !== analysisGenRef.current) return;
@@ -148,7 +146,6 @@ export default function App() {
   const runSamplePrAnalysis = useCallback(async () => {
     const gen = cancelActiveAnalysis();
     setHasInputError(false);
-    setPrError(null);
     setRepoInput('sample/sample-shop#42');
     const { buildSamplePrBlastReport } = await import('./analyzer/pr');
     if (gen !== analysisGenRef.current) return;
@@ -174,7 +171,6 @@ export default function App() {
 
       const gen = cancelActiveAnalysis();
       setSelectedPath(null);
-      setPrError(null);
 
       let parsedInput;
       try {
@@ -316,7 +312,6 @@ export default function App() {
       const gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
-      setPrError(null);
       updateShareQueryParams({ repoParam: null, prParam: null });
       setRepoInput(`local/${file.name}`);
       setView({
@@ -365,7 +360,6 @@ export default function App() {
       gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
-      setPrError(null);
       updateShareQueryParams({ repoParam: null, prParam: null });
       setRepoInput(`local/${handle.name}`);
       setView({
@@ -404,7 +398,6 @@ export default function App() {
       const gen = cancelActiveAnalysis();
       setHasInputError(false);
       setSelectedPath(null);
-      setPrError(null);
       updateShareQueryParams({ repoParam: null, prParam: null });
       setView({
         status: 'loading',
@@ -457,7 +450,6 @@ export default function App() {
         const gen = cancelActiveAnalysis();
         setHasInputError(false);
         setSelectedPath(null);
-        setPrError(null);
         updateShareQueryParams({ repoParam: null, prParam: null });
         setRepoInput(`local/${entry.name}`);
         setView({
@@ -552,7 +544,6 @@ export default function App() {
     cancelActiveAnalysis();
     setHasInputError(false);
     setSelectedPath(null);
-    setPrError(null);
     setView({ status: 'idle' });
     updateShareQueryParams({ repoParam: null, prParam: null });
   };
@@ -707,7 +698,6 @@ export default function App() {
               report={view.report}
               prBlast={view.prBlast}
               prLoading={prLoading}
-              prError={prError}
               onAnalyzePr={(raw) => void runGitHubAnalysis(raw)}
               onLoadSamplePr={() => void runSamplePrAnalysis()}
               boundaryRules={boundaryRules}

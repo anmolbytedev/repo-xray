@@ -146,6 +146,9 @@ export function computePrBlastRadius(
   if (removedPaths.size > 0) {
     for (const removedPath of removedPaths) {
       danglingImportersByRemoved.set(removedPath, new Set());
+      if (!reverseAdj.has(removedPath)) {
+        reverseAdj.set(removedPath, new Set());
+      }
     }
     for (const node of report.graph.nodes) {
       if (node.unresolvedImports.length === 0) continue;

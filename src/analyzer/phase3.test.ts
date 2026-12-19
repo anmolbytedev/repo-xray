@@ -166,6 +166,84 @@ describe('Phase 3 analyzers', () => {
     expect(md).toContain('file list truncated to first 300');
   });
 
+  it('propagates blast radius through multi-hop dependents when ONLY a removed file affects the consumer', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/entry.ts',
+        language: 'typescript',
+        sizeBytes: 90,
+        content: `import { useDeleted } from './consumer';\nexport const start = () => useDeleted();`,
+      },
+      {
+        path: 'src/consumer.ts',
+        language: 'typescript',
+        sizeBytes: 110,
+        content: `import { deletedHelper } from './removed-only';\nexport const useDeleted = () => deletedHelper();`,
+      },
+      {
+        path: 'src/unrelated.ts',
+        language: 'typescript',
+        sizeBytes: 40,
+        content: `export const idle = () => 42;`,
+      },
+    ];
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'removed-test',
+        fullName: 'acme/removed-test',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/removed-test',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 1,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+    });
+
+    const blast = computePrBlastRadius(
+      report,
+      {
+        number: 88,
+        title: 'Remove obsolete helper',
+        url: 'https://github.com/acme/removed-test/pull/88',
+        state: 'open',
+        author: 'dev',
+        baseBranch: 'main',
+        headBranch: 'chore/remove-helper',
+        headSha: 'def5678',
+        headRepoFullName: 'acme/removed-test',
+        changedFilesCount: 1,
+        additions: 0,
+        deletions: 20,
+      },
+      [{ path: 'src/removed-only.ts', status: 'removed', additions: 0, deletions: 20 }]
+    );
+
+    expect(blast.deletedFilesAtRisk).toEqual(['src/removed-only.ts']);
+    expect(blast.totalAffectedCount).toBe(2);
+    expect(blast.directAffectedCount).toBe(1);
+    expect(blast.transitiveAffectedCount).toBe(1);
+
+    const consumer = blast.blastRadius.find((d) => d.path === 'src/consumer.ts');
+    const entry = blast.blastRadius.find((d) => d.path === 'src/entry.ts');
+    expect(consumer).toBeDefined();
+    expect(consumer?.hopDepth).toBe(1);
+    expect(consumer?.triggeredBy).toEqual(['src/removed-only.ts']);
+    expect(entry).toBeDefined();
+    expect(entry?.hopDepth).toBe(2);
+    expect(entry?.triggeredBy).toEqual(['src/removed-only.ts']);
+  });
+
   it('audits unused exports and unused/unlisted package.json dependencies (Knip-lite)', () => {
     const files: SourceFile[] = [
       {
@@ -241,6 +319,74 @@ describe('Phase 3 analyzers', () => {
     expect(autoprefixerItem?.usageReason).toBe('config');
     expect(eslintItem?.usageReason).toBe('scripts');
     expect(audit.heuristicNotes.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not falsely mark scoped packages like @tailwindcss/vite or @types/node used from bare CLI script tokens', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/index.ts',
+        language: 'typescript',
+        sizeBytes: 60,
+        content: `export const hello = () => 'world';\n`,
+      },
+    ];
+
+    const pkgJson = JSON.stringify({
+      name: 'scoped-check',
+      scripts: {
+        build: 'vite build',
+        start: 'node server.js',
+        e2e: 'playwright test',
+      },
+      dependencies: {
+        '@acme/node': '^1.0.0',
+      },
+      devDependencies: {
+        vite: '^6.0.0',
+        '@tailwindcss/vite': '^4.0.0',
+        '@types/node': '^22.0.0',
+        '@acme/vite': '^1.0.0',
+        '@playwright/test': '^1.48.0',
+      },
+    });
+
+    const report = buildAnalysisReport({
+      repo: {
+        owner: 'acme',
+        name: 'scoped-check',
+        fullName: 'acme/scoped-check',
+        description: null,
+        defaultBranch: 'main',
+        analyzedBranch: 'main',
+        url: 'https://github.com/acme/scoped-check',
+        isSample: false,
+        stars: null,
+        language: 'TypeScript',
+        sizeKb: 1,
+        updatedAt: null,
+      },
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+      packageJson: pkgJson,
+    });
+
+    const audit = analyzeKnipLite(report);
+    const byName = new Map(audit.declaredDependencies.map((d) => [d.name, d]));
+    expect(byName.get('@tailwindcss/vite')?.usageReason).toBeNull();
+    expect(byName.get('@types/node')?.usageReason).toBeNull();
+    expect(byName.get('@acme/vite')?.usageReason).toBeNull();
+    expect(byName.get('@acme/node')?.usageReason).toBeNull();
+    expect(byName.get('vite')?.usageReason).toBe('scripts');
+    expect(byName.get('@playwright/test')?.usageReason).toBe('scripts');
+
+    expect(audit.unusedDependencies.map((d) => d.name)).toContain('@acme/node');
+    const unusedDev = audit.unusedDevDependencies.map((d) => d.name);
+    expect(unusedDev).toContain('@acme/vite');
+    expect(unusedDev).not.toContain('vite');
+    expect(unusedDev).not.toContain('@playwright/test');
   });
 
   it('evaluates layered, cross-feature, and test->src boundary rule presets with URL params', () => {
@@ -321,6 +467,7 @@ describe('Phase 3 analyzers', () => {
     expect(sanitizeRelativePath('src/../../secret.ts')).toBeNull();
     expect(sanitizeRelativePath('/src/index.ts')).toBe('src/index.ts');
 
+    const hugeContent = `export const big = "${'x'.repeat(210 * 1024)}";\n`;
     const zipBytes = zipSync({
       'my-repo-main/package.json': strToU8(
         JSON.stringify({ name: 'my-repo', dependencies: { zod: '^3.23.0', tailwindcss: '^4.0.0' } })
@@ -330,6 +477,7 @@ describe('Phase 3 analyzers', () => {
         `import { z } from 'zod';\nimport { helper } from './helper';\nexport const run = () => z.string().parse(helper());`
       ),
       'my-repo-main/src/helper.ts': strToU8(`export const helper = () => 'hi';`),
+      'my-repo-main/src/oversized.ts': strToU8(hugeContent),
       'my-repo-main/node_modules/bad/index.js': strToU8(`module.exports = {};`),
     });
 
@@ -340,6 +488,15 @@ describe('Phase 3 analyzers', () => {
     expect(zipReport.summary.analyzedFiles).toBe(2);
     expect(zipReport.notices[0]).toContain('private code never leaves your machine');
     expect(zipReport.graph.externalPackages).toEqual([{ name: 'zod', count: 1 }]);
+    expect(zipReport.skipped.find((s) => s.path === 'src/oversized.ts')?.reason).toContain(
+      'Skipped (> 200 KB:'
+    );
+    expect(zipReport.skipped.find((s) => s.path === 'src/index.css')?.reason).toBe(
+      'Used for dependency audit only'
+    );
+    expect(zipReport.skipped.find((s) => s.path === 'package.json')?.reason).toBe(
+      'Used for dependency audit only'
+    );
     const zipAudit = analyzeKnipLite(zipReport);
     expect(zipAudit.unusedDependencies).toEqual([]);
     expect(zipAudit.declaredDependencies.find((d) => d.name === 'tailwindcss')?.usageReason).toBe('css');

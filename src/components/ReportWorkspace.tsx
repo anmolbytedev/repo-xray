@@ -49,7 +49,6 @@ interface ReportWorkspaceProps {
   report: AnalysisReport;
   prBlast: PrBlastReport | null;
   prLoading: boolean;
-  prError: string | null;
   onAnalyzePr: (rawInput: string) => void;
   onLoadSamplePr: () => void;
   boundaryRules: BoundaryPresetId[];
@@ -68,7 +67,6 @@ export function ReportWorkspace({
   report,
   prBlast,
   prLoading,
-  prError,
   onAnalyzePr,
   onLoadSamplePr,
   boundaryRules,
@@ -705,7 +703,6 @@ export function ReportWorkspace({
               isLocal={isLocal}
               prBlast={prBlast}
               prLoading={prLoading}
-              prError={prError}
               highlightPrInGraph={highlightPrInGraph}
               onToggleHighlightPr={() => {
                 setHighlightBoundariesInGraph(false);

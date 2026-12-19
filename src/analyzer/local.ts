@@ -121,7 +121,8 @@ function stripSharedRootDirectory<T extends { path: string }>(entries: T[]): {
 export async function analyzeLocalEntries(
   rawEntries: LocalFileEntry[],
   projectLabel: string,
-  sourceKind: 'local-folder' | 'local-zip'
+  sourceKind: 'local-folder' | 'local-zip',
+  preSkipped: SkippedFileNote[] = []
 ): Promise<AnalysisReport> {
   const sanitized: LocalFileEntry[] = [];
   for (const entry of rawEntries) {
@@ -135,21 +136,36 @@ export async function analyzeLocalEntries(
     .replace(/\.zip$/i, '')
     .trim() || 'local-project';
 
-  if (entries.length === 0) {
+  const normalizedPreSkipped: SkippedFileNote[] = preSkipped.map((item) => {
+    const clean = sanitizeRelativePath(item.path) ?? item.path;
+    const stripped =
+      rootFolder && clean.startsWith(`${rootFolder}/`) ? clean.slice(rootFolder.length + 1) : clean;
+    return { path: stripped, reason: item.reason };
+  });
+
+  if (entries.length === 0 && normalizedPreSkipped.length === 0) {
     throw new AnalyzerError(
       'EMPTY_REPO',
       `Selected ${sourceKind === 'local-zip' ? 'zip archive' : 'folder'} "${displayName}" contains no readable files.`
     );
   }
 
-  const skipped: SkippedFileNote[] = [];
+  const skipped: SkippedFileNote[] = [...normalizedPreSkipped];
   const candidates: Array<{ entry: LocalFileEntry; language: SupportedLanguage }> = [];
   const auxiliaryEntries: LocalFileEntry[] = [];
   let packageJsonEntry: LocalFileEntry | null = null;
 
   for (const entry of entries) {
-    if (entry.path === 'package.json' && entry.sizeBytes <= MAX_FILE_SIZE_BYTES) {
-      packageJsonEntry = entry;
+    if (entry.path === 'package.json') {
+      if (entry.sizeBytes <= MAX_FILE_SIZE_BYTES) {
+        packageJsonEntry = entry;
+        skipped.push({ path: entry.path, reason: 'Used for dependency audit only' });
+      } else {
+        skipped.push({
+          path: entry.path,
+          reason: `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)`,
+        });
+      }
       continue;
     }
 
@@ -161,12 +177,20 @@ export async function analyzeLocalEntries(
 
     const language = detectLanguage(entry.path);
     if (!language) {
-      if (
-        isAuxiliaryAuditFile(entry.path) &&
-        entry.sizeBytes <= MAX_FILE_SIZE_BYTES &&
-        auxiliaryEntries.length < 40
-      ) {
-        auxiliaryEntries.push(entry);
+      if (isAuxiliaryAuditFile(entry.path)) {
+        if (entry.sizeBytes <= MAX_FILE_SIZE_BYTES && auxiliaryEntries.length < 40) {
+          auxiliaryEntries.push(entry);
+          skipped.push({ path: entry.path, reason: 'Used for dependency audit only' });
+        } else {
+          skipped.push({
+            path: entry.path,
+            reason:
+              entry.sizeBytes > MAX_FILE_SIZE_BYTES
+                ? `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)`
+                : 'Auxiliary audit file cap reached',
+          });
+        }
+        continue;
       }
       skipped.push({ path: entry.path, reason: 'Unsupported file extension' });
       continue;
@@ -284,7 +308,7 @@ export async function analyzeLocalEntries(
   return buildAnalysisReport({
     repo: repoInfo,
     files: sourceFiles,
-    totalTreeFiles: entries.length,
+    totalTreeFiles: entries.length + normalizedPreSkipped.length,
     skipped,
     notices,
     isPartial,
@@ -307,6 +331,7 @@ export async function analyzeZipArrayBuffer(
   let totalUncompressed = 0;
   let entryCount = 0;
   const decoder = new TextDecoder('utf-8', { fatal: false });
+  const preSkipped: SkippedFileNote[] = [];
 
   let unzipped: Record<string, Uint8Array>;
   try {
@@ -330,6 +355,10 @@ export async function analyzeZipArrayBuffer(
           return false;
         }
         if (file.originalSize > MAX_FILE_SIZE_BYTES) {
+          preSkipped.push({
+            path: clean,
+            reason: `Skipped (> 200 KB: ${Math.round(file.originalSize / 1024)} KB)`,
+          });
           return false;
         }
         totalUncompressed += file.originalSize;
@@ -359,7 +388,7 @@ export async function analyzeZipArrayBuffer(
     readText: async () => decoder.decode(bytes),
   }));
 
-  return analyzeLocalEntries(entries, archiveName, 'local-zip');
+  return analyzeLocalEntries(entries, archiveName, 'local-zip', preSkipped);
 }
 
 export async function collectEntriesFromFileList(fileList: FileList): Promise<{

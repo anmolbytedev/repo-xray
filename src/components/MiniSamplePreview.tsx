@@ -259,7 +259,7 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
         </button>
       </div>
 
-      <div ref={containerRef} className="relative h-[280px] w-full sm:h-[320px]">
+      <div ref={containerRef} className="relative h-[280px] w-full sm:h-[320px] lg:h-[360px]">
         <canvas
           ref={canvasRef}
           role="img"

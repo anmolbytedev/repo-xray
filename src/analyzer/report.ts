@@ -1,0 +1,232 @@
+import { buildDependencyGraph } from './graph';
+import { computeRiskScores } from './risk';
+import { getSampleShopFiles, SAMPLE_REPO_INFO } from './sample';
+import {
+  RISK_WEIGHTS,
+  type AnalysisReport,
+  type AnalysisSummary,
+  type RepoInfo,
+  type SkippedFileNote,
+  type SourceFile,
+  type SupportedLanguage,
+} from './types';
+
+export interface BuildReportInput {
+  repo: RepoInfo;
+  files: SourceFile[];
+  totalTreeFiles: number;
+  skipped: SkippedFileNote[];
+  notices: string[];
+  isPartial: boolean;
+  analyzedAt?: string;
+}
+
+export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
+  const { graph, cycles, entryPoints, deadCodeCandidates, onboardingOrder } =
+    buildDependencyGraph(input.files);
+  const riskScores = computeRiskScores(graph.nodes);
+
+  const languages: Record<SupportedLanguage, number> = {
+    typescript: 0,
+    javascript: 0,
+    python: 0,
+  };
+
+  let totalLoc = 0;
+  for (const node of graph.nodes) {
+    totalLoc += node.loc;
+    languages[node.language] += 1;
+  }
+
+  let highRiskCount = 0;
+  let mediumRiskCount = 0;
+  let lowRiskCount = 0;
+  let riskSum = 0;
+  let maxRiskScore = 0;
+
+  for (const r of riskScores) {
+    riskSum += r.score;
+    if (r.score > maxRiskScore) maxRiskScore = r.score;
+    if (r.level === 'high') highRiskCount += 1;
+    else if (r.level === 'medium') mediumRiskCount += 1;
+    else lowRiskCount += 1;
+  }
+
+  const filesInCycles = new Set(cycles.flatMap((c) => c.files)).size;
+
+  const summary: AnalysisSummary = {
+    totalTreeFiles: input.totalTreeFiles,
+    analyzedFiles: graph.nodes.length,
+    skippedFiles: input.skipped.length,
+    totalEdges: graph.edges.length,
+    totalExternalPackages: graph.externalPackages.length,
+    totalLoc,
+    cycleCount: cycles.length,
+    filesInCycles,
+    deadCodeCandidateCount: deadCodeCandidates.length,
+    entryPointCount: entryPoints.length,
+    highRiskCount,
+    mediumRiskCount,
+    lowRiskCount,
+    averageRiskScore:
+      riskScores.length > 0 ? Math.round((riskSum / riskScores.length) * 10) / 10 : 0,
+    maxRiskScore,
+    languages,
+  };
+
+  const notices = [...input.notices];
+  const parseNotes = graph.nodes.filter((n) => n.parseNote !== null);
+  if (parseNotes.length > 0) {
+    notices.push(
+      `${parseNotes.length} file${parseNotes.length === 1 ? '' : 's'} had parse warnings and used best-effort metrics.`
+    );
+  }
+
+  return {
+    schemaVersion: '1.0',
+    analyzedAt: input.analyzedAt ?? new Date().toISOString(),
+    repo: input.repo,
+    summary,
+    graph,
+    riskScores,
+    cycles,
+    entryPoints,
+    deadCodeCandidates,
+    onboardingOrder,
+    skipped: input.skipped,
+    notices,
+    isPartial: input.isPartial,
+  };
+}
+
+export function analyzeSampleRepo(): AnalysisReport {
+  const files = getSampleShopFiles();
+  return buildAnalysisReport({
+    repo: SAMPLE_REPO_INFO,
+    files,
+    totalTreeFiles: files.length,
+    skipped: [],
+    notices: [
+      'Running on embedded sample-shop fixture (offline demo with 1 deliberate circular dependency and 1 dead-code candidate).',
+    ],
+    isPartial: false,
+  });
+}
+
+export function formatReportAsJson(report: AnalysisReport): string {
+  return JSON.stringify(report, null, 2);
+}
+
+function escapeMdCell(value: string): string {
+  return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+export function formatReportAsMarkdown(report: AnalysisReport): string {
+  const lines: string[] = [];
+  const { repo, summary } = report;
+
+  lines.push(`# Repo X-Ray Report: ${repo.fullName}`);
+  lines.push('');
+  lines.push(`- **Repository:** ${repo.url}`);
+  lines.push(`- **Branch:** \`${repo.analyzedBranch}\``);
+  lines.push(`- **Analyzed at:** ${report.analyzedAt}`);
+  lines.push(`- **Scope:** ${summary.analyzedFiles} files analyzed (${summary.skippedFiles} skipped, ${summary.totalTreeFiles} total tree files)${report.isPartial ? ' — **PARTIAL ANALYSIS**' : ''}`);
+  lines.push('');
+
+  if (report.notices.length > 0) {
+    lines.push('## Notices');
+    lines.push('');
+    for (const notice of report.notices) {
+      lines.push(`- ${notice}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('## Summary');
+  lines.push('');
+  lines.push('| Metric | Value |');
+  lines.push('| --- | ---: |');
+  lines.push(`| Analyzed source files | ${summary.analyzedFiles} |`);
+  lines.push(`| Internal dependency edges | ${summary.totalEdges} |`);
+  lines.push(`| External packages referenced | ${summary.totalExternalPackages} |`);
+  lines.push(`| Non-blank code lines (LOC) | ${summary.totalLoc.toLocaleString()} |`);
+  lines.push(`| Circular dependency groups | ${summary.cycleCount} (${summary.filesInCycles} files) |`);
+  lines.push(`| Dead-code candidates (verify before deleting) | ${summary.deadCodeCandidateCount} |`);
+  lines.push(`| Entry points detected | ${summary.entryPointCount} |`);
+  lines.push(`| High / Medium / Low risk files | ${summary.highRiskCount} / ${summary.mediumRiskCount} / ${summary.lowRiskCount} |`);
+  lines.push('');
+
+  lines.push('## Riskiest Files');
+  lines.push('');
+  lines.push(
+    `> Risk scores are a relative 0-100 heuristic weighted by complexity (${Math.round(RISK_WEIGHTS.complexity * 100)}%), centrality/in-degree (${Math.round(RISK_WEIGHTS.centrality * 100)}%), size/LOC (${Math.round(RISK_WEIGHTS.size * 100)}%), and out-degree (${Math.round(RISK_WEIGHTS.outDegree * 100)}%).`
+  );
+  lines.push('');
+  lines.push('| File | Score | Level | Complexity | Centrality | Size | Out-Degree |');
+  lines.push('| --- | ---: | --- | ---: | ---: | ---: | ---: |');
+  for (const r of report.riskScores.slice(0, 20)) {
+    lines.push(
+      `| \`${escapeMdCell(r.path)}\` | ${r.score} | ${r.level} | ${r.breakdown.complexity} | ${r.breakdown.centrality} | ${r.breakdown.size} | ${r.breakdown.outDegree} |`
+    );
+  }
+  lines.push('');
+
+  lines.push('## Circular Dependencies');
+  lines.push('');
+  if (report.cycles.length === 0) {
+    lines.push('No circular dependencies detected among resolved internal imports.');
+  } else {
+    for (const cycle of report.cycles) {
+      const label = cycle.isSelfLoop ? 'Self-import' : `${cycle.files.length}-file cycle`;
+      lines.push(`- **${cycle.id}** (${label}): ${cycle.files.map((f) => `\`${f}\``).join(' -> ')}`);
+    }
+  }
+  lines.push('');
+
+  lines.push('## Dead-Code Candidates (verify before deleting)');
+  lines.push('');
+  lines.push(
+    '> These files have zero resolved inbound imports and are not classified as entry points, tests, config, barrels, or type declarations. Dynamic imports, framework conventions, or external entry points may still reference them.'
+  );
+  lines.push('');
+  if (report.deadCodeCandidates.length === 0) {
+    lines.push('No dead-code candidates detected.');
+  } else {
+    lines.push('| File | LOC | Complexity | Reason |');
+    lines.push('| --- | ---: | ---: | --- |');
+    for (const item of report.deadCodeCandidates) {
+      lines.push(
+        `| \`${escapeMdCell(item.path)}\` | ${item.loc} | ${item.complexity} | ${escapeMdCell(item.reason)} |`
+      );
+    }
+  }
+  lines.push('');
+
+  lines.push('## Onboarding Reading Order');
+  lines.push('');
+  if (report.onboardingOrder.length === 0) {
+    lines.push('No reading order generated.');
+  } else {
+    for (const step of report.onboardingOrder) {
+      lines.push(`${step.rank}. \`${step.path}\` — ${step.reason}`);
+    }
+  }
+  lines.push('');
+
+  if (report.graph.externalPackages.length > 0) {
+    lines.push('## Top External Packages');
+    lines.push('');
+    lines.push('| Package | References |');
+    lines.push('| --- | ---: |');
+    for (const pkg of report.graph.externalPackages.slice(0, 15)) {
+      lines.push(`| \`${escapeMdCell(pkg.name)}\` | ${pkg.count} |`);
+    }
+    lines.push('');
+  }
+
+  lines.push('---');
+  lines.push('Generated by Repo X-Ray. Static heuristics only — verify findings before refactoring.');
+  lines.push('');
+
+  return lines.join('\n');
+}

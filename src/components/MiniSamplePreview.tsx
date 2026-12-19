@@ -12,8 +12,11 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
 
   const sampleReport = useMemo(() => analyzeSampleRepo(), []);
   const layout = useMemo(
-    () => computeGraphLayout(sampleReport.graph, sampleReport.riskScores),
-    [sampleReport]
+    () =>
+      computeGraphLayout(sampleReport.graph, sampleReport.riskScores, {
+        targetAspect: size.width < 420 ? 1.15 : 1.75,
+      }),
+    [sampleReport, size.width]
   );
 
   const riskByPath = useMemo(
@@ -44,8 +47,8 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
     const spanX = Math.max(200, maxX - minX);
     const spanY = Math.max(160, maxY - minY);
     const zoom = Math.min(
-      1.15,
-      Math.max(0.35, Math.min(size.width / spanX, size.height / spanY) * 0.9)
+      1.6,
+      Math.max(0.35, Math.min((size.width * 0.88) / spanX, (size.height * 0.84) / spanY))
     );
     return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, zoom };
   }, [layout.nodes, size]);
@@ -251,13 +254,17 @@ export function MiniSamplePreview({ onOpenSample }: { onOpenSample: (focusPath?:
         <div className="bg-zinc-950 px-3 py-2">
           <dt className="text-[10px] text-zinc-400">Graph</dt>
           <dd className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
-            {sampleReport.summary.analyzedFiles} files · {sampleReport.summary.totalEdges} edges
+            {sampleReport.summary.analyzedFiles}{' '}
+            {sampleReport.summary.analyzedFiles === 1 ? 'file' : 'files'} ·{' '}
+            {sampleReport.summary.totalEdges}{' '}
+            {sampleReport.summary.totalEdges === 1 ? 'edge' : 'edges'}
           </dd>
         </div>
         <div className="bg-zinc-950 px-3 py-2">
           <dt className="text-[10px] text-zinc-400">Cycles (Tarjan)</dt>
           <dd className="mt-0.5 font-mono text-xs font-semibold text-red-400 tabular-nums">
-            {sampleReport.summary.cycleCount} ({sampleReport.summary.filesInCycles} files)
+            {sampleReport.summary.cycleCount} ({sampleReport.summary.filesInCycles}{' '}
+            {sampleReport.summary.filesInCycles === 1 ? 'file' : 'files'})
           </dd>
         </div>
         <div className="bg-zinc-950 px-3 py-2">

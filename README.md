@@ -1,6 +1,6 @@
 # Repo X-Ray
 
-[![CI](https://github.com/anmolbyte/repo-xray/actions/workflows/ci.yml/badge.svg)](https://github.com/anmolbyte/repo-xray/actions/workflows/ci.yml)
+[![CI](https://github.com/anmolbytedev/repo-xray/actions/workflows/ci.yml/badge.svg)](https://github.com/anmolbytedev/repo-xray/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-zinc.svg)](./LICENSE)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-repo--xray.pages.dev-38bdf8)](https://repo-xray.pages.dev/)
 
@@ -58,7 +58,7 @@ Each analyzed file receives a **relative 0–100 score** normalized against the 
 No environment variables, backend services, or API keys are required.
 
 ```bash
-git clone https://github.com/anmolbyte/repo-xray.git
+git clone https://github.com/anmolbytedev/repo-xray.git
 cd repo-xray
 npm install
 npm run dev
@@ -111,7 +111,7 @@ npm run build  # Production bundle build (code-split chunks)
 
 - Optional FastAPI companion service for git commit churn & co-change hotspot weighting
 - Model Context Protocol (MCP) server exposing dependency graph and cycle queries to coding agents
-- [CodeProof](https://github.com/anmolbyte) verification hooks for automated PR architectural checks
+- [CodeProof](https://github.com/anmolbytedev) verification hooks for automated PR architectural checks
 
 ---
 

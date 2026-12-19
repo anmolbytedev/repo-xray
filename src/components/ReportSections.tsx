@@ -34,7 +34,10 @@ export function SummaryStrip({ report, onJumpSection }: SummaryStripProps) {
     {
       label: 'Cycles (Tarjan)',
       value: summary.cycleCount.toLocaleString(),
-      sub: summary.cycleCount > 0 ? `${summary.filesInCycles} files involved` : 'none detected',
+      sub:
+        summary.cycleCount > 0
+          ? `${summary.filesInCycles} ${summary.filesInCycles === 1 ? 'file' : 'files'} involved`
+          : 'none detected',
       tone: summary.cycleCount > 0 ? 'text-red-400' : 'text-emerald-400',
       tab: 'findings' as const,
     },

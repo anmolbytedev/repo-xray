@@ -280,7 +280,7 @@ export default function App() {
         onClearInputError={() => setInputError(null)}
       />
 
-      <div className="flex-1">
+      <div className="flex flex-1 flex-col">
         {view.status === 'idle' && (
           <EmptyState
             history={history}

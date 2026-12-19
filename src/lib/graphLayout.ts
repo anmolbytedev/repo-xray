@@ -1,4 +1,4 @@
-import type { DependencyGraph, RiskScore } from '../analyzer';
+import type { DependencyGraph, RiskScore } from '../analyzer/types';
 
 export interface LayoutNode {
   id: string;
@@ -20,6 +20,10 @@ export interface ComputedLayout {
   height: number;
 }
 
+export interface GraphLayoutOptions {
+  targetAspect?: number;
+}
+
 function hashString(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i += 1) {
@@ -31,16 +35,21 @@ function hashString(str: string): number {
 
 /**
  * Deterministic force-directed layout tuned for 8 to 400+ nodes.
- * Uses directory-grouped radial seeding plus bounded cooling iterations so layout
- * settles rapidly without per-frame React re-renders.
+ * Uses elliptical directory-grouped seeding, anisotropic horizontal repulsion/gravity,
+ * and post-collision horizontal aspect scaling so graphs fill wide canvases cleanly.
  */
 export function computeGraphLayout(
   graph: DependencyGraph,
-  riskScores: RiskScore[]
+  riskScores: RiskScore[],
+  options?: GraphLayoutOptions
 ): ComputedLayout {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const count = graph.nodes.length;
   const riskByPath = new Map(riskScores.map((r) => [r.path, r.score]));
+
+  const aspect = Math.max(1.0, Math.min(3.2, options?.targetAspect ?? 2.5));
+  const scaleX = Math.sqrt(aspect);
+  const scaleY = 1 / scaleX;
 
   const areaScale = Math.max(1, Math.sqrt(count / 12));
   const spread = 240 * areaScale;
@@ -65,16 +74,19 @@ export function computeGraphLayout(
     const jitterAngle = (hashString(node.path) - 0.5) * (Math.PI * 2 / Math.max(2, groupCount)) * 0.85;
     const dist =
       count <= 12
-        ? spread * (0.42 + hashString(`${node.path}:r`) * 0.45)
+        ? spread * (0.45 + hashString(`${node.path}:r`) * 0.48)
         : spread * (0.28 + hashString(`${node.path}:r`) * 0.72);
 
     const score = riskByPath.get(node.path) ?? 0;
-    const radius = Math.min(24, Math.max(7, Math.round((6 + Math.sqrt(Math.max(1, node.loc)) * 1.1) * 10) / 10));
+    const radius = Math.min(
+      24,
+      Math.max(7, Math.round((6 + Math.sqrt(Math.max(1, node.loc)) * 1.1) * 10) / 10)
+    );
 
     return {
       id: node.path,
-      x: Math.cos(baseAngle + jitterAngle) * dist,
-      y: Math.sin(baseAngle + jitterAngle) * dist,
+      x: Math.cos(baseAngle + jitterAngle) * dist * scaleX,
+      y: Math.sin(baseAngle + jitterAngle) * dist * scaleY,
       vx: 0,
       vy: 0,
       radius,
@@ -86,7 +98,7 @@ export function computeGraphLayout(
   });
 
   if (count === 0) {
-    return { nodes: [], layoutMs: 0, width: spread * 2, height: spread * 2 };
+    return { nodes: [], layoutMs: 0, width: spread * 2 * scaleX, height: spread * 2 * scaleY };
   }
 
   if (count === 1) {
@@ -108,18 +120,21 @@ export function computeGraphLayout(
     }
   }
 
-  // Adaptive parameters: 20-60 node graphs get wider spacing so labels never overlap
+  // Adaptive parameters: wider horizontal spread & collision clearance for 9-80 nodes
   const iterations = count <= 25 ? 220 : count <= 80 ? 180 : count <= 220 ? 110 : 75;
-  const repulsion = count <= 25 ? 7800 : count <= 80 ? 6400 : 3400;
-  const idealEdgeLen = count <= 25 ? 170 : count <= 80 ? 150 : 100;
-  const springK = count <= 80 ? 0.036 : 0.044;
-  const gravity = count <= 25 ? 0.014 : count <= 80 ? 0.016 : 0.024;
+  const repulsion = count <= 25 ? 8400 : count <= 80 ? 6800 : 3800;
+  const idealEdgeLen = count <= 25 ? 175 : count <= 80 ? 155 : 105;
+  const springK = count <= 80 ? 0.034 : 0.042;
+  const gravity = count <= 25 ? 0.013 : count <= 80 ? 0.015 : 0.022;
+  const gravityX = gravity / (aspect * 1.15);
+  const gravityY = gravity * Math.max(1.0, Math.sqrt(aspect) * 0.78);
+  const horizRepulseBoost = 1 + (aspect - 1) * 0.42;
   const damping = 0.84;
 
   for (let step = 0; step < iterations; step += 1) {
     const temp = 1 - step / iterations;
 
-    const maxDistSq = (idealEdgeLen * 6) ** 2;
+    const maxDistSq = (idealEdgeLen * 6.5) ** 2;
     for (let i = 0; i < count; i += 1) {
       const a = nodes[i]!;
       for (let j = i + 1; j < count; j += 1) {
@@ -139,7 +154,7 @@ export function computeGraphLayout(
         if (dist < minSep) {
           force += (minSep - dist) * 0.55;
         }
-        const fx = (dx / dist) * force;
+        const fx = (dx / dist) * force * horizRepulseBoost;
         const fy = (dy / dist) * force;
         a.vx -= fx;
         a.vy -= fy;
@@ -164,11 +179,11 @@ export function computeGraphLayout(
       t.vy -= fy;
     }
 
-    const maxStep = 26 * (0.35 + temp * 0.65);
+    const maxStep = 28 * (0.35 + temp * 0.65);
     for (let i = 0; i < count; i += 1) {
       const n = nodes[i]!;
-      n.vx -= n.x * gravity;
-      n.vy -= n.y * gravity;
+      n.vx -= n.x * gravityX;
+      n.vy -= n.y * gravityY;
       n.vx *= damping;
       n.vy *= damping;
 
@@ -211,10 +226,33 @@ export function computeGraphLayout(
     }
   }
 
+  // Measure bounds and gently stretch horizontally (>= 1.0) to match landscape canvas aspect
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  for (const n of nodes) {
+    minX = Math.min(minX, n.x - n.radius);
+    maxX = Math.max(maxX, n.x + n.radius);
+    minY = Math.min(minY, n.y - n.radius);
+    maxY = Math.max(maxY, n.y + n.radius);
+  }
+
+  const rawSpanX = Math.max(1, maxX - minX);
+  const rawSpanY = Math.max(1, maxY - minY);
+  const currentRatio = rawSpanX / rawSpanY;
+  if (aspect > 1.2 && currentRatio < aspect) {
+    const stretchX = Math.min(2.35, Math.max(1, aspect / currentRatio));
+    const midX = (minX + maxX) / 2;
+    for (const n of nodes) {
+      n.x = midX + (n.x - midX) * stretchX;
+    }
+  }
+
+  minX = Infinity;
+  maxX = -Infinity;
+  minY = Infinity;
+  maxY = -Infinity;
   for (const n of nodes) {
     minX = Math.min(minX, n.x - n.radius);
     maxX = Math.max(maxX, n.x + n.radius);
@@ -235,7 +273,7 @@ export function computeGraphLayout(
   return {
     nodes,
     layoutMs: Math.round((t1 - t0) * 10) / 10,
-    width: Math.max(300, maxX - minX + 140),
-    height: Math.max(240, maxY - minY + 120),
+    width: Math.max(300, maxX - minX + 120),
+    height: Math.max(240, maxY - minY + 100),
   };
 }

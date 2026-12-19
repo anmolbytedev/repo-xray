@@ -228,7 +228,7 @@ export function TopBar({
           </div>
 
           <a
-            href="https://github.com/anmolbyte/repo-xray"
+            href="https://github.com/anmolbytedev/repo-xray"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="View Repo X-Ray source on GitHub"

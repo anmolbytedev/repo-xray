@@ -45,8 +45,11 @@ export function GraphView({
   const [labelMode, setLabelMode] = useState<LabelMode>('auto');
   const [listOpen, setListOpen] = useState(false);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
+  const [zoomHintVisible, setZoomHintVisible] = useState(false);
 
   const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
+  const hasUserMovedCameraRef = useRef(false);
+  const zoomHintTimerRef = useRef<number | null>(null);
   const nodesRef = useRef<LayoutNode[]>([]);
   const dragRef = useRef<{
     mode: 'pan' | 'node';
@@ -74,9 +77,10 @@ export function GraphView({
     [graph.nodes]
   );
 
+  const layoutAspect = size.width < 560 ? 1.1 : 2.85;
   const layout = useMemo(
-    () => computeGraphLayout(graph, riskScores),
-    [graph, riskScores]
+    () => computeGraphLayout(graph, riskScores, { targetAspect: layoutAspect }),
+    [graph, riskScores, layoutAspect]
   );
 
   const adjacency = useMemo(() => {
@@ -136,14 +140,14 @@ export function GraphView({
       let minY = Infinity;
       let maxY = -Infinity;
       for (const n of layoutNodes) {
-        minX = Math.min(minX, n.x - n.radius - 52);
-        maxX = Math.max(maxX, n.x + n.radius + 52);
-        minY = Math.min(minY, n.y - n.radius - 24);
-        maxY = Math.max(maxY, n.y + n.radius + 36);
+        minX = Math.min(minX, n.x - n.radius - 26);
+        maxX = Math.max(maxX, n.x + n.radius + 26);
+        minY = Math.min(minY, n.y - n.radius - 14);
+        maxY = Math.max(maxY, n.y + n.radius + 24);
       }
-      const spanX = Math.max(240, maxX - minX);
-      const spanY = Math.max(200, maxY - minY);
-      const zoom = Math.min(1.4, Math.max(0.2, Math.min(w / spanX, h / spanY) * 0.92));
+      const spanX = Math.max(160, maxX - minX);
+      const spanY = Math.max(120, maxY - minY);
+      const zoom = Math.min(2.4, Math.max(0.2, Math.min((w * 0.9) / spanX, (h * 0.86) / spanY)));
       return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom };
     },
     []
@@ -449,6 +453,7 @@ export function GraphView({
 
   useEffect(() => {
     nodesRef.current = layout.nodes.map((n) => ({ ...n }));
+    hasUserMovedCameraRef.current = false;
     cameraRef.current = computeFitCamera(
       nodesRef.current,
       sizeRef.current.width,
@@ -457,7 +462,6 @@ export function GraphView({
     scheduleDraw();
   }, [layout, computeFitCamera, scheduleDraw]);
 
-  const measuredOnceRef = useRef(false);
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -465,8 +469,7 @@ export function GraphView({
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width === 0 || rect.height === 0) return;
       setSize({ width: rect.width, height: rect.height });
-      if (!measuredOnceRef.current && nodesRef.current.length > 0) {
-        measuredOnceRef.current = true;
+      if (!hasUserMovedCameraRef.current && nodesRef.current.length > 0) {
         cameraRef.current = computeFitCamera(nodesRef.current, rect.width, rect.height);
       }
     });
@@ -481,6 +484,7 @@ export function GraphView({
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (zoomHintTimerRef.current !== null) window.clearTimeout(zoomHintTimerRef.current);
     };
   }, []);
 
@@ -553,6 +557,7 @@ export function GraphView({
       }
 
       if (drag.mode === 'pan') {
+        if (drag.moved) hasUserMovedCameraRef.current = true;
         const cam = cameraRef.current;
         cam.x = drag.startCamX - dx / cam.zoom;
         cam.y = drag.startCamY - dy / cam.zoom;
@@ -597,7 +602,21 @@ export function GraphView({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (event: WheelEvent) => {
+      // Allow normal page scroll unless Ctrl or Cmd is held
+      if (!event.ctrlKey && !event.metaKey) {
+        setZoomHintVisible(true);
+        if (zoomHintTimerRef.current !== null) {
+          window.clearTimeout(zoomHintTimerRef.current);
+        }
+        zoomHintTimerRef.current = window.setTimeout(() => {
+          setZoomHintVisible(false);
+          zoomHintTimerRef.current = null;
+        }, 1600);
+        return;
+      }
+
       event.preventDefault();
+      hasUserMovedCameraRef.current = true;
       const before = screenToWorld(event.clientX, event.clientY);
       const factor = event.deltaY > 0 ? 0.88 : 1.14;
       const cam = cameraRef.current;
@@ -615,12 +634,14 @@ export function GraphView({
   }, [screenToWorld, scheduleDraw]);
 
   const zoomBy = (factor: number) => {
+    hasUserMovedCameraRef.current = true;
     const cam = cameraRef.current;
     cam.zoom = Math.min(3.2, Math.max(0.18, cam.zoom * factor));
     scheduleDraw();
   };
 
   const fitView = () => {
+    hasUserMovedCameraRef.current = false;
     cameraRef.current = computeFitCamera(
       nodesRef.current,
       sizeRef.current.width,
@@ -836,6 +857,16 @@ export function GraphView({
               </span>
             </div>
           )}
+
+          {zoomHintVisible && (
+            <div
+              role="status"
+              className="pointer-events-none absolute top-3 right-3 rounded-md border border-zinc-700 bg-zinc-950/95 px-2.5 py-1 text-[11px] text-zinc-300"
+            >
+              Hold <kbd className="font-mono text-sky-400">Ctrl</kbd> /{' '}
+              <kbd className="font-mono text-sky-400">⌘</kbd> + scroll to zoom
+            </div>
+          )}
         </div>
       </div>
 
@@ -860,7 +891,7 @@ export function GraphView({
           </span>
         </div>
         <span className="text-zinc-400">
-          Size = LOC · Drag to pan · Scroll to zoom · Click node to inspect
+          Size = LOC · Drag to pan · Ctrl/⌘ + scroll to zoom · Click node to inspect
         </span>
       </div>
     </section>

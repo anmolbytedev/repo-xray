@@ -22,8 +22,8 @@ function makeFixture(count: number): SourceFile[] {
 }
 
 describe('computeGraphLayout', () => {
-  it.each([9, 22, 60, 200])(
-    'produces non-overlapping, bounded layout for %i nodes',
+  it.each([9, 27, 60, 200])(
+    'produces non-overlapping, landscape-filled layout for %i nodes',
     (count) => {
       const files = makeFixture(count);
       const report = buildAnalysisReport({
@@ -48,15 +48,27 @@ describe('computeGraphLayout', () => {
         isPartial: false,
       });
 
-      const layout = computeGraphLayout(report.graph, report.riskScores);
+      const layout = computeGraphLayout(report.graph, report.riskScores, { targetAspect: 2.5 });
       expect(layout.nodes).toHaveLength(count);
       expect(layout.layoutMs).toBeLessThan(400);
 
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
       for (const n of layout.nodes) {
         expect(Number.isFinite(n.x)).toBe(true);
         expect(Number.isFinite(n.y)).toBe(true);
         expect(n.radius).toBeGreaterThanOrEqual(7);
+        minX = Math.min(minX, n.x - n.radius);
+        maxX = Math.max(maxX, n.x + n.radius);
+        minY = Math.min(minY, n.y - n.radius);
+        maxY = Math.max(maxY, n.y + n.radius);
       }
+
+      const spanX = maxX - minX;
+      const spanY = Math.max(1, maxY - minY);
+      expect(spanX / spanY).toBeGreaterThanOrEqual(1.8);
 
       // Verify zero node-body overlaps after collision pass
       let overlaps = 0;

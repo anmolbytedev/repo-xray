@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { List, Maximize2, Minus, Plus, Search, X } from 'lucide-react';
-import type { DependencyGraph, RiskScore } from '../analyzer';
+import { List, Maximize2, Minus, Plus, Search, Tag, X } from 'lucide-react';
+import type { DependencyGraph, RiskScore } from '../analyzer/types';
 import { riskColorHex, shortFileName } from '../lib/format';
 import { computeGraphLayout, type LayoutNode } from '../lib/graphLayout';
 
 type GraphFilter = 'all' | 'cycles' | 'high' | 'dead';
+type LabelMode = 'auto' | 'all' | 'off';
 
 interface GraphViewProps {
   graph: DependencyGraph;
@@ -19,6 +20,17 @@ interface Camera {
   zoom: number;
 }
 
+interface LabelBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
+  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
+}
+
 export function GraphView({
   graph,
   riskScores,
@@ -27,13 +39,13 @@ export function GraphView({
 }: GraphViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [size, setSize] = useState({ width: 900, height: 520 });
+  const [size, setSize] = useState({ width: 900, height: 460 });
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<GraphFilter>('all');
+  const [labelMode, setLabelMode] = useState<LabelMode>('auto');
   const [listOpen, setListOpen] = useState(false);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
 
-  // Camera and node positions live in refs to avoid React re-render storms during drag/zoom
   const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const nodesRef = useRef<LayoutNode[]>([]);
   const dragRef = useRef<{
@@ -49,6 +61,8 @@ export function GraphView({
   } | null>(null);
 
   const rafRef = useRef<number | null>(null);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
 
   const riskByPath = useMemo(
     () => new Map(riskScores.map((r) => [r.path, r])),
@@ -65,7 +79,6 @@ export function GraphView({
     [graph, riskScores]
   );
 
-  // Build quick neighbor lookups
   const adjacency = useMemo(() => {
     const outgoing = new Map<string, Set<string>>();
     const incoming = new Map<string, Set<string>>();
@@ -81,11 +94,14 @@ export function GraphView({
     return { outgoing, incoming };
   }, [graph]);
 
-  // Identify top hubs so zoomed-out graphs remain legible without label overlap
   const topHubSet = useMemo(() => {
     const sorted = [...graph.nodes]
-      .sort((a, b) => b.inDegree - a.inDegree || (riskByPath.get(b.path)?.score ?? 0) - (riskByPath.get(a.path)?.score ?? 0))
-      .slice(0, 14)
+      .sort(
+        (a, b) =>
+          b.inDegree - a.inDegree ||
+          (riskByPath.get(b.path)?.score ?? 0) - (riskByPath.get(a.path)?.score ?? 0)
+      )
+      .slice(0, 16)
       .map((n) => n.path);
     return new Set(sorted);
   }, [graph.nodes, riskByPath]);
@@ -106,26 +122,32 @@ export function GraphView({
   const filteredNodeList = useMemo(() => {
     return graph.nodes
       .filter((n) => matchingPaths.has(n.path))
-      .sort((a, b) => (riskByPath.get(b.path)?.score ?? 0) - (riskByPath.get(a.path)?.score ?? 0));
+      .sort(
+        (a, b) =>
+          (riskByPath.get(b.path)?.score ?? 0) - (riskByPath.get(a.path)?.score ?? 0)
+      );
   }, [graph.nodes, matchingPaths, riskByPath]);
 
-  const computeFitCamera = useCallback((layoutNodes: LayoutNode[], w: number, h: number): Camera => {
-    if (layoutNodes.length === 0) return { x: 0, y: 0, zoom: 1 };
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const n of layoutNodes) {
-      minX = Math.min(minX, n.x - n.radius);
-      maxX = Math.max(maxX, n.x + n.radius);
-      minY = Math.min(minY, n.y - n.radius);
-      maxY = Math.max(maxY, n.y + n.radius);
-    }
-    const spanX = Math.max(180, maxX - minX + 120);
-    const spanY = Math.max(160, maxY - minY + 110);
-    const zoom = Math.min(1.45, Math.max(0.22, Math.min(w / spanX, h / spanY)));
-    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom };
-  }, []);
+  const computeFitCamera = useCallback(
+    (layoutNodes: LayoutNode[], w: number, h: number): Camera => {
+      if (layoutNodes.length === 0) return { x: 0, y: 0, zoom: 1 };
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of layoutNodes) {
+        minX = Math.min(minX, n.x - n.radius - 52);
+        maxX = Math.max(maxX, n.x + n.radius + 52);
+        minY = Math.min(minY, n.y - n.radius - 24);
+        maxY = Math.max(maxY, n.y + n.radius + 36);
+      }
+      const spanX = Math.max(240, maxX - minX);
+      const spanY = Math.max(200, maxY - minY);
+      const zoom = Math.min(1.4, Math.max(0.2, Math.min(w / spanX, h / spanY) * 0.92));
+      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom };
+    },
+    []
+  );
 
   const drawRef = useRef<() => void>(() => {});
 
@@ -137,7 +159,6 @@ export function GraphView({
     });
   }, []);
 
-  // Main Canvas render function stored in ref for zero-overhead updates
   drawRef.current = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -156,20 +177,19 @@ export function GraphView({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Flat neutral dark background
-    ctx.fillStyle = '#0c0c0e';
+    // Subtle dark canvas surface
+    ctx.fillStyle = '#0c0c0f';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle hairline dot grid aligned with world origin
     const cam = cameraRef.current;
     const gridSpacing = 40 * cam.zoom;
     if (gridSpacing >= 18) {
-      ctx.fillStyle = '#1f1f23';
-      const offsetX = ((w / 2 - cam.x * cam.zoom) % gridSpacing + gridSpacing) % gridSpacing;
-      const offsetY = ((h / 2 - cam.y * cam.zoom) % gridSpacing + gridSpacing) % gridSpacing;
+      ctx.fillStyle = '#1c1c21';
+      const offsetX = (((w / 2 - cam.x * cam.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
+      const offsetY = (((h / 2 - cam.y * cam.zoom) % gridSpacing) + gridSpacing) % gridSpacing;
       for (let gx = offsetX; gx < w; gx += gridSpacing) {
         for (let gy = offsetY; gy < h; gy += gridSpacing) {
-          ctx.fillRect(gx, gy, 1.5, 1.5);
+          ctx.fillRect(gx, gy, 1.25, 1.25);
         }
       }
     }
@@ -187,7 +207,7 @@ export function GraphView({
     const outSet = activePath ? adjacency.outgoing.get(activePath) : undefined;
     const inSet = activePath ? adjacency.incoming.get(activePath) : undefined;
 
-    // 1. Draw edges
+    // 1. Edges with opacity by relevance
     for (const edge of graph.edges) {
       if (edge.source === edge.target) continue;
       const s = posById.get(edge.source);
@@ -203,30 +223,30 @@ export function GraphView({
       const matchesFilter =
         !isFiltering || (matchingPaths.has(edge.source) && matchingPaths.has(edge.target));
 
-      let stroke = '#27272a';
-      let alpha = 0.65;
+      let stroke = '#2e2e36';
+      let alpha = nodes.length > 100 ? 0.32 : 0.58;
       let lineWidth = 1;
 
       if (isCycleEdge) {
-        stroke = '#b91c1c';
-        alpha = 0.8;
-        lineWidth = 1.5;
+        stroke = '#dc2626';
+        alpha = 0.78;
+        lineWidth = 1.45;
       }
 
       if (activePath) {
         if (isActiveOut) {
-          stroke = isCycleEdge ? '#ef4444' : '#d4d4d8';
+          stroke = isCycleEdge ? '#ef4444' : '#e4e4e7';
           alpha = 0.95;
-          lineWidth = 1.8;
+          lineWidth = 1.75;
         } else if (isActiveIn) {
           stroke = isCycleEdge ? '#ef4444' : '#38bdf8';
           alpha = 0.95;
-          lineWidth = 1.8;
+          lineWidth = 1.75;
         } else {
-          alpha = 0.1;
+          alpha = 0.08;
         }
       } else if (!matchesFilter) {
-        alpha = 0.08;
+        alpha = 0.06;
       }
 
       const dx = t.x - s.x;
@@ -253,8 +273,8 @@ export function GraphView({
       ctx.lineTo(endX, endY);
       ctx.stroke();
 
-      // Arrowhead (skip tiny dimmed arrows on 200+ node graphs for speed & clarity)
-      const showArrow = isActiveOut || isActiveIn || isCycleEdge || nodes.length <= 60 || cam.zoom >= 0.85;
+      const showArrow =
+        isActiveOut || isActiveIn || isCycleEdge || nodes.length <= 65 || cam.zoom >= 0.9;
       if (showArrow) {
         ctx.setLineDash([]);
         ctx.fillStyle = stroke;
@@ -276,7 +296,7 @@ export function GraphView({
       ctx.restore();
     }
 
-    // 2. Draw nodes
+    // 2. Nodes sized by LOC, colored by risk, cycle members ringed
     for (const n of nodes) {
       const risk = riskByPath.get(n.id);
       const level = risk?.level ?? 'low';
@@ -288,7 +308,7 @@ export function GraphView({
 
       let alpha = 1;
       if (activePath && !isSelected && !isHovered && !isNeighbor) {
-        alpha = 0.2;
+        alpha = 0.22;
       } else if (isFiltering && !matchesFilter && !isSelected && !isHovered) {
         alpha = 0.14;
       }
@@ -296,87 +316,136 @@ export function GraphView({
       ctx.save();
       ctx.globalAlpha = alpha;
 
-      // Dashed red outer ring marks Tarjan cycle members
       if (n.isCycleMember) {
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.radius + 4.5, 0, Math.PI * 2);
         ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1.6 / Math.max(0.55, Math.sqrt(cam.zoom));
+        ctx.lineWidth = 1.5 / Math.max(0.55, Math.sqrt(cam.zoom));
         ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // Node fill (dark center with crisp colored ring for dense readability)
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.radius + (n.isCycleMember ? 8 : 4.5), 0, Math.PI * 2);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2 / Math.max(0.55, Math.sqrt(cam.zoom));
+        ctx.stroke();
+      }
+
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? fillHex : '#18181b';
+      ctx.fillStyle = isSelected ? '#1e293b' : '#141418';
       ctx.fill();
-      ctx.strokeStyle = isSelected ? '#f4f4f5' : isHovered ? '#e4e4e7' : fillHex;
-      ctx.lineWidth = (isSelected ? 2.5 : isHovered ? 2.2 : 1.7) / Math.max(0.55, Math.sqrt(cam.zoom));
+      ctx.strokeStyle = isSelected ? '#38bdf8' : isHovered ? '#e4e4e7' : fillHex;
+      ctx.lineWidth =
+        (isSelected ? 2.4 : isHovered ? 2.2 : 1.75) / Math.max(0.55, Math.sqrt(cam.zoom));
       ctx.stroke();
 
-      // Inner dot indicating risk hue
-      if (!isSelected) {
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, Math.max(2.5, n.radius * 0.4), 0, Math.PI * 2);
-        ctx.fillStyle = fillHex;
-        ctx.fill();
-      }
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, Math.max(2.5, n.radius * 0.38), 0, Math.PI * 2);
+      ctx.fillStyle = fillHex;
+      ctx.fill();
 
       ctx.restore();
     }
 
-    // 3. Draw culled labels cleanly on top of nodes/edges
-    const fontSize = Math.max(10, Math.min(12, 11 / Math.max(0.55, Math.sqrt(cam.zoom))));
+    // 3. Labels with screen-space AABB collision culling so 20-60 and 200 nodes remain legible
+    ctx.restore();
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const fontSize = 11;
     ctx.font = `500 ${fontSize}px "IBM Plex Mono", ui-monospace, monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
 
-    const showAllLabels = nodes.length <= 36 || cam.zoom >= 1.25;
+    const prioritized = [...nodes].sort((a, b) => {
+      const rank = (n: LayoutNode) => {
+        if (n.id === selectedPath) return 0;
+        if (n.id === hoveredPath) return 1;
+        if (activePath && (outSet?.has(n.id) || inSet?.has(n.id))) return 2;
+        if (n.isCycleMember) return 3;
+        if (topHubSet.has(n.id)) return 4;
+        return 5;
+      };
+      return rank(a) - rank(b) || b.inDegree - a.inDegree;
+    });
 
-    for (const n of nodes) {
+    const placedBoxes: LabelBox[] = [];
+    const showAllOnZoom = nodes.length <= 32 ? cam.zoom >= 0.48 : cam.zoom >= 1.28;
+
+    for (const n of prioritized) {
       const isSelected = selectedPath === n.id;
       const isHovered = hoveredPath === n.id;
       const isNeighbor = Boolean(activePath && (outSet?.has(n.id) || inSet?.has(n.id)));
       const matchesFilter = matchingPaths.has(n.id);
 
-      const shouldDrawLabel =
-        isSelected ||
-        isHovered ||
-        isNeighbor ||
-        (isFiltering && matchesFilter && filteredNodeList.length <= 50) ||
-        (showAllLabels && !activePath && (!isFiltering || matchesFilter)) ||
-        (!activePath && (n.isCycleMember || topHubSet.has(n.id)) && (!isFiltering || matchesFilter));
+      let eligible = false;
+      if (labelMode === 'off') {
+        eligible = isSelected || isHovered;
+      } else if (labelMode === 'all') {
+        eligible = !isFiltering || matchesFilter || isSelected || isHovered;
+      } else {
+        eligible =
+          isSelected ||
+          isHovered ||
+          isNeighbor ||
+          (isFiltering && matchesFilter && filteredNodeList.length <= 40) ||
+          (showAllOnZoom && !activePath && (!isFiltering || matchesFilter)) ||
+          (!activePath && (n.isCycleMember || topHubSet.has(n.id)) && (!isFiltering || matchesFilter));
+      }
 
-      if (!shouldDrawLabel) continue;
+      if (!eligible) continue;
+
+      const sx = (n.x - cam.x) * cam.zoom + w / 2;
+      const sy = (n.y + n.radius - cam.y) * cam.zoom + h / 2 + (n.isCycleMember ? 7 : 5);
+
+      if (sx < -60 || sx > w + 60 || sy < -20 || sy > h + 20) continue;
 
       const label = shortFileName(n.id);
       const textWidth = ctx.measureText(label).width;
-      const ly = n.y + n.radius + (n.isCycleMember ? 7 : 5);
+      const padX = 5;
+      const box: LabelBox = {
+        x1: sx - textWidth / 2 - padX,
+        y1: sy - 1,
+        x2: sx + textWidth / 2 + padX,
+        y2: sy + fontSize + 5,
+      };
+
+      // Collision check (always allow selected/hovered labels)
+      if (labelMode !== 'all' && !isSelected && !isHovered) {
+        const paddedBox: LabelBox = {
+          x1: box.x1 - 4,
+          y1: box.y1 - 3,
+          x2: box.x2 + 4,
+          y2: box.y2 + 3,
+        };
+        if (placedBoxes.some((existing) => boxesOverlap(existing, paddedBox))) {
+          continue;
+        }
+      }
+      placedBoxes.push(box);
 
       ctx.save();
-      ctx.globalAlpha = isSelected || isHovered ? 1 : isNeighbor ? 0.95 : 0.88;
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.86)';
-      ctx.fillRect(n.x - textWidth / 2 - 4, ly - 1, textWidth + 8, fontSize + 4);
+      ctx.globalAlpha = isSelected || isHovered ? 1 : isNeighbor ? 0.96 : 0.9;
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.fillRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1);
 
       ctx.fillStyle = isSelected
-        ? '#f4f4f5'
+        ? '#38bdf8'
         : isHovered
-          ? '#38bdf8'
+          ? '#f4f4f5'
           : n.isCycleMember
             ? '#fca5a5'
             : '#d4d4d8';
-      ctx.fillText(label, n.x, ly + 1);
+      ctx.fillText(label, sx, sy + 2);
       ctx.restore();
     }
 
     ctx.restore();
   };
-
-  // Initialize node positions and fit camera whenever the graph changes
-  const sizeRef = useRef(size);
-  sizeRef.current = size;
 
   useEffect(() => {
     nodesRef.current = layout.nodes.map((n) => ({ ...n }));
@@ -388,7 +457,6 @@ export function GraphView({
     scheduleDraw();
   }, [layout, computeFitCamera, scheduleDraw]);
 
-  // ResizeObserver keeps canvas crisp across viewport changes and refits on initial measurement
   const measuredOnceRef = useRef(false);
   useEffect(() => {
     const el = containerRef.current;
@@ -408,9 +476,8 @@ export function GraphView({
 
   useEffect(() => {
     scheduleDraw();
-  }, [size, selectedPath, hoveredPath, matchingPaths, filter, searchQuery, scheduleDraw]);
+  }, [size, selectedPath, hoveredPath, matchingPaths, filter, searchQuery, labelMode, scheduleDraw]);
 
-  // Cleanup pending animation frame
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -426,11 +493,11 @@ export function GraphView({
       const sy = clientY - rect.top;
       const cam = cameraRef.current;
       return {
-        x: (sx - size.width / 2) / cam.zoom + cam.x,
-        y: (sy - size.height / 2) / cam.zoom + cam.y,
+        x: (sx - sizeRef.current.width / 2) / cam.zoom + cam.x,
+        y: (sy - sizeRef.current.height / 2) / cam.zoom + cam.y,
       };
     },
-    [size]
+    []
   );
 
   const hitTestNode = useCallback((worldX: number, worldY: number): LayoutNode | null => {
@@ -526,7 +593,6 @@ export function GraphView({
     }
   };
 
-  // Attach non-passive wheel listener so zoom prevents page scrolling without console warnings
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -555,8 +621,16 @@ export function GraphView({
   };
 
   const fitView = () => {
-    cameraRef.current = computeFitCamera(nodesRef.current, size.width, size.height);
+    cameraRef.current = computeFitCamera(
+      nodesRef.current,
+      sizeRef.current.width,
+      sizeRef.current.height
+    );
     scheduleDraw();
+  };
+
+  const cycleLabelMode = () => {
+    setLabelMode((prev) => (prev === 'auto' ? 'all' : prev === 'all' ? 'off' : 'auto'));
   };
 
   const cycleCount = graph.nodes.filter((n) => n.isCycleMember).length;
@@ -573,17 +647,17 @@ export function GraphView({
   return (
     <section
       aria-label="Dependency graph"
-      className="flex flex-col overflow-hidden rounded-md border border-zinc-800 bg-[#0c0c0e]"
+      className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-[#0c0c0f]"
     >
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950 px-3 py-2">
+      {/* Top filter bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/50 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <label htmlFor="graph-search-input" className="sr-only">
               Search files in graph
             </label>
             <Search
-              className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
               aria-hidden="true"
             />
             <input
@@ -592,7 +666,7 @@ export function GraphView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter files..."
-              className="h-7 w-44 rounded border border-zinc-800 bg-zinc-900 pr-6 pl-7 font-mono text-[11px] text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400 sm:w-52"
+              className="h-9 w-44 rounded-md border border-zinc-800 bg-zinc-950 pr-7 pl-8 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400 sm:h-7 sm:w-52 sm:text-[11px]"
             />
             {searchQuery && (
               <button
@@ -609,7 +683,7 @@ export function GraphView({
           <div
             role="group"
             aria-label="Filter graph nodes"
-            className="flex items-center rounded border border-zinc-800 bg-zinc-900 p-0.5"
+            className="flex items-center rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
           >
             {filterOptions.map((opt) => (
               <button
@@ -617,7 +691,7 @@ export function GraphView({
                 type="button"
                 aria-pressed={filter === opt.id}
                 onClick={() => setFilter(opt.id)}
-                className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                className={`h-8 whitespace-nowrap rounded px-2.5 text-[11px] font-medium transition-colors duration-150 sm:h-6 sm:px-2 ${
                   filter === opt.id
                     ? 'bg-zinc-800 text-zinc-100'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -632,55 +706,27 @@ export function GraphView({
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setListOpen((prev) => !prev)}
-            aria-expanded={listOpen}
-            className={`flex h-7 items-center gap-1 whitespace-nowrap rounded border px-2 text-[11px] font-medium transition-colors ${
-              listOpen
-                ? 'border-sky-500/60 bg-sky-500/10 text-sky-300'
-                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
-            }`}
-          >
-            <List className="h-3 w-3" aria-hidden="true" />
-            <span>Node list</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => zoomBy(1.22)}
-            aria-label="Zoom in graph"
-            className="flex h-7 w-7 items-center justify-center rounded border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => zoomBy(0.82)}
-            aria-label="Zoom out graph"
-            className="flex h-7 w-7 items-center justify-center rounded border border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
-          >
-            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={fitView}
-            aria-label="Fit graph to view"
-            className="flex h-7 items-center gap-1 whitespace-nowrap rounded border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
-          >
-            <Maximize2 className="h-3 w-3" aria-hidden="true" />
-            <span>Fit</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setListOpen((prev) => !prev)}
+          aria-expanded={listOpen}
+          className={`flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 sm:h-7 sm:text-[11px] ${
+            listOpen
+              ? 'border-sky-500/60 bg-sky-500/10 text-sky-300'
+              : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+          }`}
+        >
+          <List className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Node list</span>
+        </button>
       </div>
 
-      {/* Canvas + optional keyboard-accessible node selector drawer */}
-      <div className="relative flex h-[380px] sm:h-[430px]">
+      {/* Canvas + floating controls + optional keyboard list */}
+      <div className="relative flex h-[380px] sm:h-[460px]">
         {listOpen && (
           <div
             aria-label="Keyboard-accessible file list"
-            className="absolute inset-y-0 left-0 z-10 flex w-64 flex-col border-r border-zinc-800 bg-zinc-950/95 sm:static sm:shrink-0"
+            className="absolute inset-y-0 left-0 z-20 flex w-64 flex-col border-r border-zinc-800 bg-zinc-950 sm:static sm:shrink-0"
           >
             <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-[11px] text-zinc-400">
               <span>{filteredNodeList.length} matching files</span>
@@ -688,12 +734,12 @@ export function GraphView({
                 type="button"
                 onClick={() => setListOpen(false)}
                 aria-label="Close node list"
-                className="text-zinc-400 hover:text-zinc-100"
+                className="flex h-7 w-7 items-center justify-center rounded text-zinc-400 hover:text-zinc-100"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
-            <ul className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
+            <ul className="flex-1 divide-y divide-zinc-800/60 overflow-y-auto">
               {filteredNodeList.length === 0 ? (
                 <li className="p-3 text-xs text-zinc-400">No files match the current filter.</li>
               ) : (
@@ -705,7 +751,7 @@ export function GraphView({
                       <button
                         type="button"
                         onClick={() => onSelectPath(n.path)}
-                        className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors ${
+                        className={`flex min-h-[36px] w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors duration-150 ${
                           active
                             ? 'bg-sky-500/15 text-sky-300'
                             : 'text-zinc-300 hover:bg-zinc-900'
@@ -739,8 +785,51 @@ export function GraphView({
             className="block h-full w-full cursor-grab touch-none active:cursor-grabbing"
           />
 
+          {/* Floating graph controls toolbar */}
+          <div
+            role="toolbar"
+            aria-label="Graph view controls"
+            className="absolute right-3 bottom-3 z-10 flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950/95 p-1"
+          >
+            <button
+              type="button"
+              onClick={cycleLabelMode}
+              aria-label={`Cycle graph labels (currently ${labelMode})`}
+              className="flex h-8 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] font-medium text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7"
+            >
+              <Tag className="h-3 w-3 text-zinc-400" aria-hidden="true" />
+              <span>Labels: {labelMode}</span>
+            </button>
+            <div className="h-4 w-px bg-zinc-800" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => zoomBy(1.22)}
+              aria-label="Zoom in graph"
+              className="flex h-8 w-8 items-center justify-center rounded text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7 sm:w-7"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomBy(0.82)}
+              aria-label="Zoom out graph"
+              className="flex h-8 w-8 items-center justify-center rounded text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7 sm:w-7"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={fitView}
+              aria-label="Fit graph to view"
+              className="flex h-8 items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] font-medium text-zinc-300 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100 sm:h-7"
+            >
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              <span>Fit</span>
+            </button>
+          </div>
+
           {hoveredPath && (
-            <div className="pointer-events-none absolute top-3 left-3 max-w-xs truncate rounded border border-zinc-700 bg-zinc-950/95 px-2.5 py-1 font-mono text-[11px] text-zinc-100">
+            <div className="pointer-events-none absolute top-3 left-3 max-w-xs truncate rounded-md border border-zinc-700 bg-zinc-950/95 px-2.5 py-1 font-mono text-[11px] text-zinc-100">
               {hoveredPath}
               <span className="ml-2 text-zinc-400 tabular-nums">
                 score {riskByPath.get(hoveredPath)?.score ?? 0}
@@ -750,28 +839,28 @@ export function GraphView({
         </div>
       </div>
 
-      {/* Legend footer */}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-zinc-800 bg-zinc-950 px-3 py-1.5 text-[11px] text-zinc-400">
+      {/* Compact legend footer */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-zinc-800 bg-zinc-900/40 px-3 py-1.5 text-[11px] text-zinc-400">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full border-2 border-red-500 bg-zinc-900" aria-hidden="true" />
-            High risk (65–100)
+            High (65–100)
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full border-2 border-amber-500 bg-zinc-900" aria-hidden="true" />
-            Medium (35–64)
+            Med (35–64)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full border-2 border-sky-400 bg-zinc-900" aria-hidden="true" />
+            <span className="h-2.5 w-2.5 rounded-full border-2 border-emerald-500 bg-zinc-900" aria-hidden="true" />
             Low (0–34)
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-full border border-dashed border-red-500" aria-hidden="true" />
-            Cycle member
+            Cycle
           </span>
         </div>
         <span className="text-zinc-400">
-          Drag nodes or background · Scroll to zoom · Click node to inspect
+          Size = LOC · Drag to pan · Scroll to zoom · Click node to inspect
         </span>
       </div>
     </section>

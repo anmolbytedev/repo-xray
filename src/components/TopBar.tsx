@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { KeyRound, Search, X } from 'lucide-react';
+import { ExternalLink, KeyRound, Search, X } from 'lucide-react';
+import { LogoMark } from './LogoMark';
 
 interface TopBarProps {
   repoInput: string;
@@ -58,14 +59,15 @@ export function TopBar({
   }
 
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/95">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-2.5 sm:flex-nowrap sm:gap-4 sm:px-6">
+    <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2.5 px-4 py-2 sm:flex-nowrap sm:gap-3 sm:px-6">
         <button
           type="button"
           onClick={onResetHome}
-          className="shrink-0 whitespace-nowrap text-left text-sm font-semibold text-zinc-100 transition-colors hover:text-sky-400"
+          className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap text-left text-[13px] font-semibold text-zinc-100 transition-colors duration-150 hover:text-sky-400 sm:h-8"
         >
-          Repo X-Ray
+          <LogoMark className="h-5 w-5 shrink-0" />
+          <span>Repo X-Ray</span>
         </button>
 
         <form
@@ -95,7 +97,7 @@ export function TopBar({
               spellCheck={false}
               aria-invalid={Boolean(inputError)}
               aria-describedby={inputError ? 'repo-url-error' : undefined}
-              className={`h-9 w-full rounded-md border bg-zinc-900 pr-8 pl-8 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 transition-colors ${
+              className={`h-10 w-full rounded-md border bg-zinc-900 pr-8 pl-8 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 transition-colors duration-150 sm:h-8 ${
                 inputError
                   ? 'border-red-500/80 focus:border-red-400'
                   : 'border-zinc-800 hover:border-zinc-700 focus:border-sky-400'
@@ -110,7 +112,7 @@ export function TopBar({
                   inputRef.current?.focus();
                 }}
                 aria-label="Clear repository input"
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 transition-colors hover:text-zinc-100"
+                className="absolute top-1/2 right-1.5 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -121,26 +123,26 @@ export function TopBar({
             <button
               type="button"
               onClick={onCancel}
-              className="h-9 shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
+              className="h-10 shrink-0 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-medium text-zinc-100 transition-colors duration-150 hover:border-zinc-500 hover:bg-zinc-800 sm:h-8"
             >
               Cancel
             </button>
           ) : (
             <button
               type="submit"
-              className="h-9 shrink-0 whitespace-nowrap rounded-md bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
+              className="h-10 shrink-0 whitespace-nowrap rounded-md bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition-colors duration-150 hover:bg-white sm:h-8"
             >
               Analyze
             </button>
           )}
         </form>
 
-        <div className="order-2 ml-auto flex shrink-0 items-center gap-2 sm:order-3 sm:ml-0">
+        <div className="order-2 ml-auto flex shrink-0 items-center gap-1.5 sm:order-3 sm:ml-0">
           <button
             type="button"
             onClick={onLoadSample}
             disabled={isLoading}
-            className="h-9 shrink-0 whitespace-nowrap rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="h-10 shrink-0 whitespace-nowrap rounded-md border border-zinc-800 bg-zinc-900/70 px-3 text-xs font-medium text-zinc-200 transition-colors duration-150 hover:border-zinc-700 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50 sm:h-8"
           >
             Sample
           </button>
@@ -156,10 +158,10 @@ export function TopBar({
                   : 'Optional session GitHub token'
               }
               title="Optional session-only GitHub token (in memory only)"
-              className={`flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors ${
+              className={`flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-medium transition-colors duration-150 sm:h-8 ${
                 sessionToken
                   ? 'border-sky-500/60 bg-sky-500/10 text-sky-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                  : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
               }`}
             >
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -170,7 +172,7 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label="Session GitHub token settings"
-                className="fixed inset-x-4 top-16 z-40 rounded-md border border-zinc-700 bg-zinc-900 p-4 shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-80"
+                className="fixed inset-x-4 top-14 z-40 rounded-lg border border-zinc-800 bg-zinc-900 p-4 sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-80"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -178,23 +180,23 @@ export function TopBar({
                       Session GitHub Token (Optional)
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                      Raises public GitHub API rate limits from 60 to 5,000 requests/hour. Stored
-                      only in JavaScript memory for this tab — never saved to localStorage, URL,
-                      or logs, and sent only to api.github.com.
+                      Raises public GitHub API rate limits from 60 to 5,000 requests/hour. Held
+                      only in memory for this tab — never saved to localStorage, URL, or logs, and
+                      sent only to api.github.com.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setTokenOpen(false)}
                     aria-label="Close token dialog"
-                    className="rounded p-1 text-zinc-400 hover:text-zinc-100"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-100"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
 
                 <label htmlFor="session-token-input" className="mt-3 block text-xs text-zinc-300">
-                  Personal access token (public_repo or no scope)
+                  Personal access token (optional)
                 </label>
                 <input
                   id="session-token-input"
@@ -204,7 +206,7 @@ export function TopBar({
                   placeholder="Paste token for this session"
                   autoComplete="off"
                   spellCheck={false}
-                  className="mt-1.5 h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:border-sky-400"
+                  className="mt-1.5 h-9 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400"
                 />
 
                 <div className="mt-3 flex items-center justify-between">
@@ -224,6 +226,17 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          <a
+            href="https://github.com/anmolbyte/repo-xray"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="View Repo X-Ray source on GitHub"
+            className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 text-xs font-medium text-zinc-300 transition-colors duration-150 hover:border-zinc-700 hover:text-zinc-100 sm:h-8"
+          >
+            <span className="hidden lg:inline">GitHub</span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
         </div>
       </div>
 

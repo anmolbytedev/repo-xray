@@ -75,6 +75,7 @@ export interface DependencyGraph {
   nodes: FileMetrics[];
   edges: DependencyEdge[];
   externalPackages: Array<{ name: string; count: number }>;
+  builtinModules: Array<{ name: string; count: number }>;
 }
 
 export interface RiskBreakdown {
@@ -129,6 +130,7 @@ export interface AnalysisSummary {
   skippedFiles: number;
   totalEdges: number;
   totalExternalPackages: number;
+  totalBuiltinModules: number;
   totalLoc: number;
   cycleCount: number;
   filesInCycles: number;

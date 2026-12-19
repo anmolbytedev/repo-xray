@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Repo X-Ray Client-Side Architecture</title>
+  <desc id="arch-desc">Four-stage client-side pipeline from browser input through GitHub REST and Raw APIs to static JS/TS/Python parsing, Tarjan cycle detection, risk scoring, and interactive exports.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#52525b" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="320" rx="10" fill="#09090b" stroke="#27272a" stroke-width="1" />
+
+  <!-- Header strip -->
+  <text x="28" y="34" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">
+    Repo X-Ray · Client-Side Analysis Pipeline
+  </text>
+  <text x="932" y="34" text-anchor="end" fill="#38bdf8" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11">
+    Zero Backend · Zero Secrets · Untrusted Repo Text Only
+  </text>
+  <line x1="28" y1="48" x2="932" y2="48" stroke="#27272a" stroke-width="1" />
+
+  <!-- Stage 1: Browser UI -->
+  <rect x="28" y="72" width="196" height="176" rx="8" fill="#121216" stroke="#27272a" stroke-width="1" />
+  <text x="44" y="96" fill="#38bdf8" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" font-weight="600">01 · INPUT</text>
+  <text x="44" y="118" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">Browser Shell</text>
+  <text x="44" y="142" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• URL &amp; branch Zod parser</text>
+  <text x="44" y="162" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• AbortController cancel</text>
+  <text x="44" y="182" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• In-memory PAT (optional)</text>
+  <text x="44" y="202" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Offline sample-shop</text>
+  <text x="44" y="228" fill="#71717a" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10">src/analyzer/url.ts</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="224" y1="160" x2="258" y2="160" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)" />
+
+  <!-- Stage 2: GitHub Fetch -->
+  <rect x="262" y="72" width="204" height="176" rx="8" fill="#121216" stroke="#27272a" stroke-width="1" />
+  <text x="278" y="96" fill="#38bdf8" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" font-weight="600">02 · FETCH</text>
+  <text x="278" y="118" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">GitHub REST + Raw</text>
+  <text x="278" y="142" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Repo metadata + git tree</text>
+  <text x="278" y="162" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• 6-worker bounded queue</text>
+  <text x="278" y="182" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• 400 files / 200 KB caps</text>
+  <text x="278" y="202" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• 403 / 429 rate-limit UX</text>
+  <text x="278" y="228" fill="#71717a" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10">src/analyzer/fetch.ts</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="466" y1="160" x2="500" y2="160" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)" />
+
+  <!-- Stage 3: Static Analyzer -->
+  <rect x="504" y="72" width="212" height="176" rx="8" fill="#121216" stroke="#27272a" stroke-width="1" />
+  <text x="520" y="96" fill="#38bdf8" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" font-weight="600">03 · ANALYZE</text>
+  <text x="520" y="118" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">Graph &amp; Heuristics</text>
+  <text x="520" y="142" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• JS / TS / Python imports</text>
+  <text x="520" y="162" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Node &amp; Py stdlib split</text>
+  <text x="520" y="182" fill="#ef4444" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Tarjan SCC cycle detection</text>
+  <text x="520" y="202" fill="#f59e0b" font-family="Inter, system-ui, sans-serif" font-size="11.5">• 4-factor risk + dead code</text>
+  <text x="520" y="228" fill="#71717a" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10">parse.ts · graph.ts · risk.ts</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="716" y1="160" x2="750" y2="160" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow)" />
+
+  <!-- Stage 4: Workspace & Exports -->
+  <rect x="754" y="72" width="178" height="176" rx="8" fill="#121216" stroke="#27272a" stroke-width="1" />
+  <text x="770" y="96" fill="#38bdf8" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11" font-weight="600">04 · OUTPUT</text>
+  <text x="770" y="118" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="14" font-weight="600">Report &amp; Graph</text>
+  <text x="770" y="142" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Canvas force layout</text>
+  <text x="770" y="162" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• File inspector &amp; table</text>
+  <text x="770" y="182" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="11.5">• Reading order &amp; pkgs</text>
+  <text x="770" y="202" fill="#22c55e" font-family="Inter, system-ui, sans-serif" font-size="11.5">• JSON / MD / ?repo= URL</text>
+  <text x="770" y="228" fill="#71717a" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="10">ReportWorkspace · GraphView</text>
+
+  <!-- Bottom security/isolation bar -->
+  <rect x="28" y="266" width="904" height="32" rx="6" fill="#0c0c0f" stroke="#27272a" stroke-width="1" />
+  <text x="44" y="286" fill="#a1a1aa" font-family="IBM Plex Mono, ui-monospace, monospace" font-size="11">
+    Security Boundary: Zero eval() · Zero innerHTML · Zero code execution · External API responses validated via Zod schemas
+  </text>
+</svg>

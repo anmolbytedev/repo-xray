@@ -69,7 +69,7 @@ export function computeGraphLayout(
         : spread * (0.28 + hashString(`${node.path}:r`) * 0.72);
 
     const score = riskByPath.get(node.path) ?? 0;
-    const radius = Math.min(22, Math.max(7, 7 + Math.sqrt(node.inDegree * 3.5 + node.loc / 45)));
+    const radius = Math.min(24, Math.max(7, Math.round((6 + Math.sqrt(Math.max(1, node.loc)) * 1.1) * 10) / 10));
 
     return {
       id: node.path,
@@ -108,19 +108,18 @@ export function computeGraphLayout(
     }
   }
 
-  // Adaptive iteration budget keeps 200-400 node graphs under ~45ms
-  const iterations = count <= 25 ? 200 : count <= 100 ? 140 : count <= 250 ? 90 : 60;
-  const repulsion = count <= 25 ? 5200 : count <= 120 ? 3800 : 2800;
-  const idealEdgeLen = count <= 25 ? 145 : count <= 120 ? 110 : 88;
-  const springK = 0.045;
-  const gravity = count <= 25 ? 0.018 : 0.025;
+  // Adaptive parameters: 20-60 node graphs get wider spacing so labels never overlap
+  const iterations = count <= 25 ? 220 : count <= 80 ? 180 : count <= 220 ? 110 : 75;
+  const repulsion = count <= 25 ? 7800 : count <= 80 ? 6400 : 3400;
+  const idealEdgeLen = count <= 25 ? 170 : count <= 80 ? 150 : 100;
+  const springK = count <= 80 ? 0.036 : 0.044;
+  const gravity = count <= 25 ? 0.014 : count <= 80 ? 0.016 : 0.024;
   const damping = 0.84;
 
   for (let step = 0; step < iterations; step += 1) {
     const temp = 1 - step / iterations;
 
-    // Pairwise repulsion (capped distance check speeds up dense large graphs)
-    const maxDistSq = (idealEdgeLen * 5) ** 2;
+    const maxDistSq = (idealEdgeLen * 6) ** 2;
     for (let i = 0; i < count; i += 1) {
       const a = nodes[i]!;
       for (let j = i + 1; j < count; j += 1) {
@@ -128,17 +127,17 @@ export function computeGraphLayout(
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let distSq = dx * dx + dy * dy;
-        if (distSq > maxDistSq && count > 80) continue;
+        if (distSq > maxDistSq && count > 90) continue;
         if (distSq < 1) {
-          dx = (hashString(`${a.id}:${j}`) - 0.5) * 2;
-          dy = (hashString(`${b.id}:${i}`) - 0.5) * 2;
+          dx = (hashString(`${a.id}:${j}`) - 0.5) * 4;
+          dy = (hashString(`${b.id}:${i}`) - 0.5) * 4;
           distSq = Math.max(1, dx * dx + dy * dy);
         }
-        const minSep = a.radius + b.radius + 26;
+        const minSep = a.radius + b.radius + (count <= 80 ? 48 : 24);
         const dist = Math.sqrt(distSq);
         let force = repulsion / distSq;
         if (dist < minSep) {
-          force += (minSep - dist) * 0.4;
+          force += (minSep - dist) * 0.55;
         }
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
@@ -149,7 +148,6 @@ export function computeGraphLayout(
       }
     }
 
-    // Spring attraction along resolved imports
     for (let e = 0; e < edgePairs.length; e += 1) {
       const [si, ti] = edgePairs[e]!;
       const s = nodes[si]!;
@@ -166,8 +164,7 @@ export function computeGraphLayout(
       t.vy -= fy;
     }
 
-    // Center gravity and velocity integration
-    const maxStep = 24 * (0.35 + temp * 0.65);
+    const maxStep = 26 * (0.35 + temp * 0.65);
     for (let i = 0; i < count; i += 1) {
       const n = nodes[i]!;
       n.vx -= n.x * gravity;
@@ -185,16 +182,22 @@ export function computeGraphLayout(
     }
   }
 
-  // Final overlap-resolution pass so no two nodes sit directly on top of each other
-  for (let pass = 0; pass < 3; pass += 1) {
+  // Final collision-avoidance pass accounting for node body + label clearance
+  const extraClearance = count <= 80 ? 34 : 18;
+  for (let pass = 0; pass < 6; pass += 1) {
     for (let i = 0; i < count; i += 1) {
       const a = nodes[i]!;
       for (let j = i + 1; j < count; j += 1) {
         const b = nodes[j]!;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.max(0.5, Math.sqrt(dx * dx + dy * dy));
-        const minSep = a.radius + b.radius + 14;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 0.5) {
+          dx = 1;
+          dy = 0.5;
+          dist = Math.hypot(dx, dy);
+        }
+        const minSep = a.radius + b.radius + extraClearance;
         if (dist < minSep) {
           const push = (minSep - dist) * 0.5;
           const px = (dx / dist) * push;
@@ -232,7 +235,7 @@ export function computeGraphLayout(
   return {
     nodes,
     layoutMs: Math.round((t1 - t0) * 10) / 10,
-    width: Math.max(300, maxX - minX + 100),
-    height: Math.max(240, maxY - minY + 100),
+    width: Math.max(300, maxX - minX + 140),
+    height: Math.max(240, maxY - minY + 120),
   };
 }

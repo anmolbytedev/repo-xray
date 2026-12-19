@@ -416,6 +416,32 @@ describe('embedded sample-shop repo analysis', () => {
     expect(report.summary.totalEdges).toBeGreaterThanOrEqual(3);
     expect(report.deadCodeCandidates.map((d) => d.path)).toEqual(['app/unused_helper.py']);
     expect(report.entryPoints).toContain('main.py');
-    expect(report.graph.externalPackages.some((p) => p.name === 'json')).toBe(true);
+    expect(report.onboardingOrder[0]?.path).toBe('main.py');
+    expect(report.graph.builtinModules.some((p) => p.name === 'json')).toBe(true);
+    expect(report.graph.externalPackages.some((p) => p.name === 'json')).toBe(false);
+  });
+
+  it('normalizes and deduplicates Node builtins separately from third-party packages', () => {
+    const files: SourceFile[] = [
+      {
+        path: 'src/main.tsx',
+        language: 'typescript',
+        sizeBytes: 120,
+        content: `import { readFile } from 'node:fs/promises';\nimport fs from 'fs';\nimport path from 'path';\nimport { z } from 'zod';\nimport { helper } from './helper';\nexport const run = () => [readFile, fs, path, z, helper()];`,
+      },
+      {
+        path: 'src/helper.ts',
+        language: 'typescript',
+        sizeBytes: 100,
+        content: `import { resolve } from 'node:path';\nexport const helper = () => resolve('.');`,
+      },
+    ];
+    const built = buildDependencyGraph(files);
+    expect(built.graph.externalPackages).toEqual([{ name: 'zod', count: 1 }]);
+    expect(built.graph.builtinModules).toEqual([
+      { name: 'node:fs', count: 2 },
+      { name: 'node:path', count: 2 },
+    ]);
+    expect(built.onboardingOrder[0]?.path).toBe('src/main.tsx');
   });
 });

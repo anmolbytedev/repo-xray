@@ -1,99 +1,124 @@
 # Repo X-Ray
 
-Repo X-Ray is a client-side static dependency analyzer for public GitHub repositories. Paste a GitHub URL or `owner/repo` shorthand and it fetches the repository tree and source files directly from GitHub, parses JavaScript, TypeScript, and Python imports, builds a file-level dependency graph, detects circular dependencies, flags dead-code candidates, and produces an exportable report.
+[![CI](https://github.com/anmolbyte/repo-xray/actions/workflows/ci.yml/badge.svg)](https://github.com/anmolbyte/repo-xray/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-zinc.svg)](./LICENSE)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-repo--xray.pages.dev-38bdf8)](https://repo-xray.pages.dev/)
 
-No backend, accounts, API keys, or secrets are required. All repository source code is treated strictly as untrusted text — it is never executed or injected as HTML.
+**Live Demo:** [https://repo-xray.pages.dev/](https://repo-xray.pages.dev/)
 
-## How to Run
+Repo X-Ray is a client-side static dependency graph, circular-import detector, and risk-hotspot analyzer for public GitHub repositories. Paste any GitHub URL or `owner/repo` slug to map internal module edges, flag Tarjan strongly connected components, surface unreferenced dead-code candidates, and generate an onboarding reading order directly in your browser.
 
-```bash
-npm install
-npm run dev      # Start dev server on http://localhost:3000
-npm test         # Run analyzer unit tests (Vitest)
-npm run lint     # Strict TypeScript check (tsc --noEmit)
-npm run build    # Production bundle
-```
+![Repo X-Ray interactive dependency graph and summary workspace](docs/assets/hero.png)
 
-### Optional Session GitHub Token
+---
 
-Unauthenticated requests to `api.github.com` are limited to 60 requests/hour per IP. You can optionally enter a temporary GitHub token via the **Token** button in the top bar:
+## Features
 
-- Held exclusively in React memory for the current tab.
-- Never written to `localStorage`, `sessionStorage`, URL query parameters, or logs.
-- Sent strictly to `api.github.com` in the `Authorization: Bearer` header (never sent to `raw.githubusercontent.com`).
+- **Interactive Force-Directed Dependency Graph** — Canvas renderer with directory clustering, collision avoidance, zoom-aware label culling (`auto` / `all` / `off`), pan/zoom/fit controls, and a keyboard-accessible Node List drawer.
+- **Circular Dependency Detection (Tarjan's SCC)** — Detects multi-file and self-import cycles among resolved internal modules and highlights cycle edges and nodes directly in the graph and Findings panel.
+- **4-Factor Risk Heuristic (0–100)** — Ranks files by branch complexity, centrality (in-degree), LOC, and out-degree with per-factor breakdowns in both a sortable table and the File Inspector drawer.
+- **Onboarding Reading Order** — Ranks the true entry point (`main`, `index`, `app`, `server`, `cli`) first, followed by high-in-degree architectural hubs via BFS traversal.
+- **Dead-Code Candidates (Heuristic)** — Surfaces unreferenced non-entry, non-test, non-barrel modules for manual review before cleanup.
+- **Third-Party vs. Builtin Separation** — Normalizes Node builtins (`fs`, `node:fs`, `node:fs/promises` → `node:fs`) and Python standard-library modules separately from third-party packages.
+- **Multi-Format Exports & Shareable Links** — Export full `AnalysisReport` snapshots as JSON or Markdown reports, or copy a deep link (`?repo=owner/name` or `?repo=owner/name/tree/branch`).
+- **Optional Session-Only GitHub PAT** — Kept strictly in React memory (never persisted to `localStorage`, URLs, or logs) to raise public GitHub REST API limits from 60 to 5,000 requests/hour.
 
-The built-in **Sample** (`sample/sample-shop`) fixture works completely offline and when GitHub rate-limits are reached.
+---
 
-## Architecture
+## How It Works
 
-```text
-src/
-  analyzer/           Pure, framework-independent TypeScript engine (zero React imports)
-    types.ts          Domain models (RepoInfo, SourceFile, DependencyGraph, RiskScore, AnalysisReport)
-    url.ts            Zod-validated github.com URL parser & normalizer
-    parse.ts          Comment/string-aware JS/TS & Python import and metrics extractor
-    graph.ts          Import resolver, iterative Tarjan SCC, entry/dead-code detection, BFS onboarding
-    risk.ts           Relative 0-100 risk heuristic with per-factor breakdown
-    sample.ts         Embedded 9-file sample-shop fixture (1 cycle + 1 dead candidate)
-    report.ts         Report assembler, sample runner, JSON & Markdown formatters
-    fetch.ts          GitHub API client (Zod schemas, 6x concurrency cap, timeout, safe retries, cancel)
-    analyzer.test.ts  Vitest unit suite
-    index.ts          Barrel export
-  lib/
-    graphLayout.ts    Deterministic force-directed layout tuned for 200-400+ nodes
-    storage.ts        Zod-validated localStorage recent-analyses history & safe downloads
-    format.ts         Formatting and risk semantic helpers
-  components/
-    TopBar.tsx        Repo input, sample trigger, and in-memory session token dialog
-    GraphView.tsx     Canvas 2D dependency graph (pan, zoom, drag, hover, filter, node list)
-    FileDetail.tsx    Inspector drawer with clickable imports/imported-by and risk breakdown
-    RiskTable.tsx     Sortable risk table with inline stacked breakdown bars
-    ReportSections.tsx Summary strip, cycles, dead-code candidates, reading order, methodology, skipped files
-    States.tsx        Empty/welcome state + history, loading skeleton with real counts, error state
-  App.tsx             View composition, ?repo= sharing, cancellation, and keyboard handling
-```
+![Repo X-Ray client-side pipeline architecture](docs/assets/architecture.svg)
 
-### Design & Engineering Decisions
+1. **Input & URL Normalization (`src/analyzer/url.ts`)** — Parses full GitHub repository URLs, `/tree/<branch>` URLs (including branch names containing slashes like `feature/x`), and `owner/repo` shorthand using Zod validation.
+2. **Bounded GitHub Fetch (`src/analyzer/fetch.ts`)** — Fetches repo metadata, branch git tree, and raw source files with a 6-request concurrency pool, 15s timeouts, `AbortController` cancellation, and explicit handling for HTTP 403/429 rate limits and truncated trees.
+3. **Static Import & Complexity Parsing (`src/analyzer/parse.ts`)** — Extracts static ES imports, re-exports, `require()`, dynamic `import()`, Python `import`/`from` statements, LOC, function/class counts, and branch complexity without executing or evaluating any repository code.
+4. **Graph, SCC & Heuristic Scoring (`src/analyzer/graph.ts`, `src/analyzer/risk.ts`)** — Resolves relative paths, index/barrel files, `@/` aliases, and Python dotted modules; separates Node/Python stdlib from external packages; computes Tarjan strongly connected components, onboarding order, and normalized 0–100 risk scores.
 
-- **Pure analyzer module:** `src/analyzer/` has zero DOM or React dependencies so it can be moved unchanged into a future FastAPI/Node worker backend or MCP server.
-- **Canvas 2D graph over DOM SVG:** Keeps rendering and pan/zoom smooth at 200–400 nodes without DOM node bloat. Paired with a keyboard-accessible **Node list** drawer and synced **Risk table** so every interaction works without a mouse.
-- **Raw file fetching via `raw.githubusercontent.com`:** Fetching file bodies from `raw.githubusercontent.com` avoids spending the 60 req/hr `api.github.com` quota on individual file blobs.
-- **URL allowlist:** Only `https://github.com/owner/repo` (plus `.git`, trailing slash, `/tree/<branch>`, and `owner/repo` shorthand) are accepted. Non-GitHub hosts, unsafe schemes, credentials, and custom ports are rejected before any network call.
+### Graph & File Inspector Close-Up
+
+![Repo X-Ray File Inspector and Risk Table close-up](docs/assets/graph-closeup.png)
+
+---
 
 ## Risk-Score Methodology
 
-Each file receives a **relative 0–100 heuristic score** normalized against the maximum value observed in the analyzed repository:
+Each analyzed file receives a **relative 0–100 score** normalized against the maximum raw values observed in that repository snapshot. High (`65–100`), Medium (`35–64`), and Low (`0–34`) buckets are intended to guide code review priority—not to predict defects or replace security audits.
 
-| Factor | Weight | Definition |
+| Signal | Weight | What It Measures |
 | --- | ---: | --- |
-| Branch complexity | 35% | Count of `if`, `for`, `while`, `case`, `catch`/`except`, `&&`/`\|\|`/`??`, and ternaries |
-| Centrality (in-degree) | 30% | Unique analyzed files importing this file (blast radius) |
-| Size (LOC) | 20% | Non-blank, non-comment-only lines of code |
-| Out-degree | 15% | Unique resolved internal modules imported by this file |
+| **Branch complexity** | `35%` | Control-flow & branching tokens (`if`, `else if`/`elif`, `for`, `while`, `case`, `catch`/`except`, `&&`, `\|\|`, `??`, ternary `?`) |
+| **Centrality (in-degree)** | `30%` | Number of unique internal files that import this module |
+| **Size (LOC)** | `20%` | Non-blank, non-comment-only lines of code |
+| **Out-degree** | `15%` | Number of resolved internal dependencies imported by this file |
 
-Levels: **High** (65–100), **Med** (35–64), **Low** (0–34).
+---
 
-> Scores are heuristics intended to prioritize reading and code review. They do not predict bugs, measure test coverage, or include git-history churn.
+## Quick Start
 
-## Performance Notes
+No environment variables, backend services, or API keys are required.
 
-Measured in this environment (`npx tsx` on a synthetic 250-node, 311-edge TypeScript codebase with 1 cycle):
+```bash
+git clone https://github.com/anmolbyte/repo-xray.git
+cd repo-xray
+npm install
+npm run dev
+```
 
-- Analysis (parse + resolve + Tarjan SCC + risk + onboarding): **25.8 ms**
-- Force-directed layout (`computeGraphLayout`, 90 cooled iterations + overlap pass): **83.3 ms**
-- Total pipeline: **109.8 ms**
+Open `http://localhost:3000` in your browser, click **Analyze sample-shop** for the built-in 9-file offline fixture, or paste any public GitHub repository URL.
 
-Optimizations applied after measurement:
-- Camera, drag state, and node coordinates live in refs with `requestAnimationFrame` throttling (zero React re-render storms during pan/zoom/drag).
-- Label culling displays only hovered, selected, filtered, cycle-member, and top-14 hub labels when zoomed out on large graphs (>36 files).
-- Iterative (non-recursive) Tarjan SCC avoids call-stack overflow on deep dependency chains.
+### Cloudflare Pages Deployment
+
+Repo X-Ray builds to static assets (`dist/`) and is deployed at [https://repo-xray.pages.dev/](https://repo-xray.pages.dev/) with the following Cloudflare Pages settings:
+
+| Setting | Value |
+| --- | --- |
+| **Production branch** | `main` |
+| **Build command** | `npm run build` |
+| **Build output directory** | `dist` |
+| **Root directory** | `/` |
+| **Environment variables** | None required |
+
+---
+
+## Tech Stack
+
+- **UI & Visualization:** React 19, TypeScript (strict mode), Tailwind CSS v4, Lucide icons, HTML5 Canvas 2D force-directed graph
+- **Validation & Static Analysis:** Pure TypeScript analyzer core, Zod v4 schema validation (code-split on demand)
+- **Tooling & Quality:** Vite 8, Vitest 5, GitHub Actions CI
+
+---
+
+## Testing & Verification
+
+```bash
+npm run lint   # TypeScript strict check (tsc --noEmit)
+npm test       # Vitest unit, fetch-mock, and 9/22/60/200-node layout tests
+npm run build  # Production bundle build (code-split chunks)
+```
+
+---
 
 ## Honest Limitations
 
-- **Static regex/lexical parsing:** Accurate for standard ES module, CommonJS, and Python imports, but does not execute a full AST parser. Computed dynamic imports (`import(variable)`), conditional imports built from strings, and unusual syntax may be missed.
-- **Path aliases:** Resolves relative imports, index files (`index.ts`, `__init__.py`), ESM `.js` → `.ts` mappings, and `@/` → `src/`. Custom `tsconfig.json` `paths` mappings are not evaluated.
-- **Language scope:** Supports `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, and `.py`. Other languages are skipped and listed under **Skipped files**.
-- **Repository limits:** Files larger than 200 KB are skipped. Analysis is capped at 400 prioritized source files (`src/`, `lib/`, `app/`, and entry points first). Very large repositories whose recursive git tree is truncated by GitHub are explicitly marked **partial analysis**.
-- **Dead-code candidates:** Files with zero resolved inbound imports are always labeled **candidates — verify before deleting**. Framework file-system routing (e.g. Next.js pages), dynamic registries, CLI hooks, or external library consumers can make an active file appear unreferenced.
-- **No churn or runtime data:** Git history churn, PR ownership, and runtime coverage are intentionally out of scope for this client-only phase.
-- **GitHub CORS & rate limits:** Works against public repositories only; private repositories require a server-side proxy in a future phase.
+- **Static regex parsing only:** Computed dynamic imports, reflection, and custom `tsconfig.json` path aliases outside `@/` are not resolved.
+- **Scan caps:** Repositories are capped at **400 source files** and **200 KB per file** in the browser; larger repositories produce a clearly labeled partial report.
+- **Unauthenticated GitHub rate limits:** Without an optional session token, GitHub limits unauthenticated REST API calls to **60 requests/hour** per IP (`raw.githubusercontent.com` fetches are separate).
+- **Heuristics, not ground truth:** Risk scores and dead-code candidate lists do not include git commit churn, test coverage, or runtime framework routing (Next.js App Router pages, decorators, CLI entrypoints). Always verify before deleting or refactoring files.
+
+---
+
+## Roadmap
+
+- Optional FastAPI companion service for git commit churn & co-change hotspot weighting
+- Model Context Protocol (MCP) server exposing dependency graph and cycle queries to coding agents
+- [CodeProof](https://github.com/anmolbyte) verification hooks for automated PR architectural checks
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Please run `npm run lint`, `npm test`, and `npm run build` locally before submitting a PR.
+
+## License
+
+[MIT](./LICENSE) © 2026 Anmol

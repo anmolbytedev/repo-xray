@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, ExternalLink, X } from 'lucide-react';
-import type { DependencyGraph, FileMetrics, RepoInfo, RiskScore } from '../analyzer';
+import type { DependencyGraph, FileMetrics, RepoInfo, RiskScore } from '../analyzer/types';
 import { dirPrefix, formatBytes, riskLabel, riskTextClass, shortFileName } from '../lib/format';
 
 interface FileDetailProps {
@@ -40,14 +40,14 @@ export function FileDetail({
   const breakdownRows = [
     { label: 'Complexity (35%)', value: risk.breakdown.complexity, max: 35, color: 'bg-red-500' },
     { label: 'Centrality / In (30%)', value: risk.breakdown.centrality, max: 30, color: 'bg-amber-500' },
-    { label: 'Size / LOC (20%)', value: risk.breakdown.size, max: 20, color: 'bg-sky-400' },
+    { label: 'Size / LOC (20%)', value: risk.breakdown.size, max: 20, color: 'bg-emerald-500' },
     { label: 'Out-degree (15%)', value: risk.breakdown.outDegree, max: 15, color: 'bg-zinc-400' },
   ];
 
   return (
     <aside
       aria-label={`Details for ${file.path}`}
-      className="flex h-full flex-col rounded-md border border-zinc-800 bg-zinc-900/70"
+      className="flex h-full flex-col rounded-lg border border-zinc-800 bg-zinc-900/50"
     >
       <div className="flex items-start justify-between gap-2 border-b border-zinc-800 p-4">
         <div className="min-w-0">
@@ -79,20 +79,19 @@ export function FileDetail({
           type="button"
           onClick={onClose}
           aria-label="Close file details"
-          className="shrink-0 rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors duration-150 hover:bg-zinc-800 hover:text-zinc-100"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+      <div className="flex-1 space-y-5 overflow-y-auto p-4">
         {file.parseNote && (
-          <div className="rounded border border-amber-800/60 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+          <div className="rounded-md border border-amber-800/60 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
             {file.parseNote}
           </div>
         )}
 
-        {/* Metrics */}
         <section>
           <h3 className="text-[11px] font-medium text-zinc-400">Static metrics</h3>
           <dl className="mt-2 grid grid-cols-3 gap-y-2.5 border-y border-zinc-800 py-3 font-mono text-xs tabular-nums">
@@ -123,7 +122,6 @@ export function FileDetail({
           </dl>
         </section>
 
-        {/* Risk Breakdown */}
         <section>
           <div className="flex items-baseline justify-between">
             <h3 className="text-[11px] font-medium text-zinc-400">Risk heuristic breakdown</h3>
@@ -142,7 +140,7 @@ export function FileDetail({
                       {row.value} / {row.max}
                     </span>
                   </div>
-                  <div className="mt-1 h-1.5 w-full overflow-hidden bg-zinc-800">
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                     <div className={`h-full ${row.color}`} style={{ width: `${pct}%` }} />
                   </div>
                 </div>
@@ -151,7 +149,6 @@ export function FileDetail({
           </div>
         </section>
 
-        {/* Outgoing imports */}
         <section>
           <h3 className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
             <ArrowRight className="h-3 w-3" aria-hidden="true" />
@@ -160,13 +157,13 @@ export function FileDetail({
           {imports.length === 0 ? (
             <p className="mt-1.5 text-xs text-zinc-400">No resolved internal imports.</p>
           ) : (
-            <ul className="mt-1.5 divide-y divide-zinc-800/70 border border-zinc-800 bg-zinc-950/60">
+            <ul className="mt-1.5 divide-y divide-zinc-800/70 rounded-md border border-zinc-800 bg-zinc-950/70">
               {imports.map((target) => (
                 <li key={target}>
                   <button
                     type="button"
                     onClick={() => onSelectFile(target)}
-                    className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-sky-400"
+                    className="flex min-h-[34px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 transition-colors duration-150 hover:bg-zinc-800 hover:text-sky-400"
                   >
                     <span className="truncate">{target}</span>
                     <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -177,7 +174,6 @@ export function FileDetail({
           )}
         </section>
 
-        {/* Incoming imports */}
         <section>
           <h3 className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
             <ArrowLeft className="h-3 w-3" aria-hidden="true" />
@@ -188,13 +184,13 @@ export function FileDetail({
               Nothing in the analyzed files imports this file.
             </p>
           ) : (
-            <ul className="mt-1.5 divide-y divide-zinc-800/70 border border-zinc-800 bg-zinc-950/60">
+            <ul className="mt-1.5 divide-y divide-zinc-800/70 rounded-md border border-zinc-800 bg-zinc-950/70">
               {importedBy.map((source) => (
                 <li key={source}>
                   <button
                     type="button"
                     onClick={() => onSelectFile(source)}
-                    className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-sky-400"
+                    className="flex min-h-[34px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 transition-colors duration-150 hover:bg-zinc-800 hover:text-sky-400"
                   >
                     <span className="truncate">{source}</span>
                     <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -205,11 +201,10 @@ export function FileDetail({
           )}
         </section>
 
-        {/* External packages */}
         {file.externalImports.length > 0 && (
           <section>
             <h3 className="text-[11px] font-medium text-zinc-400">
-              External imports ({file.externalImports.length})
+              External / builtin imports ({file.externalImports.length})
             </h3>
             <p className="mt-1.5 break-words font-mono text-[11px] leading-relaxed text-zinc-400">
               {file.externalImports.join(', ')}
@@ -235,7 +230,7 @@ export function FileDetail({
             href={githubFileUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex h-8 w-full items-center justify-center gap-1.5 rounded border border-zinc-700 bg-zinc-950 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:text-white"
+            className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-950 text-xs font-medium text-zinc-200 transition-colors duration-150 hover:border-zinc-500 hover:text-white sm:h-8"
           >
             Open on GitHub
             <ExternalLink className="h-3 w-3" aria-hidden="true" />

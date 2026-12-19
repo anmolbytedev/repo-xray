@@ -43,15 +43,57 @@ function stem(path: string): string {
   return idx === -1 ? base : base.slice(0, idx);
 }
 
-function extractPackageRoot(specifier: string, isPython: boolean): string {
+const NODE_BUILTINS = new Set([
+  'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console',
+  'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain',
+  'events', 'fs', 'http', 'http2', 'https', 'inspector', 'module', 'net',
+  'os', 'path', 'perf_hooks', 'process', 'punycode', 'querystring',
+  'readline', 'repl', 'sqlite', 'stream', 'string_decoder', 'sys', 'test',
+  'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm',
+  'wasi', 'worker_threads', 'zlib',
+]);
+
+const PYTHON_STDLIB = new Set([
+  'abc', 'argparse', 'array', 'ast', 'asyncio', 'base64', 'bisect', 'builtins',
+  'collections', 'concurrent', 'configparser', 'contextlib', 'copy', 'csv',
+  'ctypes', 'dataclasses', 'datetime', 'decimal', 'difflib', 'email', 'enum',
+  'errno', 'fcntl', 'fileinput', 'fnmatch', 'fractions', 'functools', 'gc',
+  'getopt', 'getpass', 'glob', 'gzip', 'hashlib', 'heapq', 'hmac', 'html',
+  'http', 'importlib', 'inspect', 'io', 'ipaddress', 'itertools', 'json',
+  'keyword', 'linecache', 'locale', 'logging', 'lzma', 'math', 'mimetypes',
+  'multiprocessing', 'numbers', 'operator', 'os', 'pathlib', 'pickle',
+  'platform', 'pprint', 'queue', 'random', 're', 'secrets', 'select',
+  'selectors', 'shlex', 'shutil', 'signal', 'site', 'socket', 'sqlite3',
+  'ssl', 'stat', 'statistics', 'string', 'struct', 'subprocess', 'sys',
+  'sysconfig', 'tempfile', 'textwrap', 'threading', 'time', 'timeit',
+  'tkinter', 'token', 'tokenize', 'traceback', 'types', 'typing', 'unicodedata',
+  'unittest', 'urllib', 'uuid', 'venv', 'warnings', 'wave', 'weakref',
+  'webbrowser', 'xml', 'zipfile', 'zlib', 'zoneinfo',
+]);
+
+function classifyExternalSpecifier(
+  specifier: string,
+  isPython: boolean
+): { name: string; isBuiltin: boolean } {
   if (isPython) {
-    return specifier.split('.')[0] ?? specifier;
+    const root = specifier.split('.')[0] ?? specifier;
+    return { name: root, isBuiltin: PYTHON_STDLIB.has(root) };
   }
-  if (specifier.startsWith('@')) {
-    const parts = specifier.split('/');
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+
+  if (specifier.startsWith('node:')) {
+    const sub = specifier.slice(5).split('/')[0] ?? specifier.slice(5);
+    return { name: `node:${sub}`, isBuiltin: true };
   }
-  return specifier.split('/')[0] ?? specifier;
+
+  const root = specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? specifier);
+
+  if (NODE_BUILTINS.has(root)) {
+    return { name: `node:${root}`, isBuiltin: true };
+  }
+
+  return { name: root, isBuiltin: false };
 }
 
 export function resolveImportSpecifier(
@@ -356,6 +398,7 @@ export function buildDependencyGraph(files: SourceFile[]): {
   const edges: DependencyEdge[] = [];
   const edgeKeys = new Set<string>();
   const externalCounts = new Map<string, number>();
+  const builtinCounts = new Map<string, number>();
 
   for (const file of files) {
     const parsed = parseSourceFile(file.path, file.content, file.language);
@@ -383,9 +426,13 @@ export function buildDependencyGraph(files: SourceFile[]): {
           edges.push({ source: file.path, target: resolved, kind: imp.kind });
         }
       } else if (isExternal) {
-        const pkg = extractPackageRoot(imp.specifier, file.language === 'python');
-        externalImports.push(imp.specifier);
-        externalCounts.set(pkg, (externalCounts.get(pkg) ?? 0) + 1);
+        const classified = classifyExternalSpecifier(imp.specifier, file.language === 'python');
+        externalImports.push(classified.isBuiltin ? classified.name : imp.specifier);
+        if (classified.isBuiltin) {
+          builtinCounts.set(classified.name, (builtinCounts.get(classified.name) ?? 0) + 1);
+        } else {
+          externalCounts.set(classified.name, (externalCounts.get(classified.name) ?? 0) + 1);
+        }
       } else {
         unresolvedImports.push(imp.specifier);
       }
@@ -500,17 +547,30 @@ export function buildDependencyGraph(files: SourceFile[]): {
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
+  const builtinModules = Array.from(builtinCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
   return {
     graph: {
       nodes: nodeIds.map((id) => nodeMap.get(id)!),
       edges,
       externalPackages,
+      builtinModules,
     },
     cycles,
     entryPoints,
     deadCodeCandidates,
     onboardingOrder,
   };
+}
+
+function entryRankPriority(filePath: string): number {
+  const s = stem(filePath).toLowerCase();
+  if (s === 'main' || s === '__main__') return 0;
+  if (s === 'index') return 1;
+  if (s === 'app' || s === 'server' || s === 'cli' || s === 'manage' || s === 'run') return 2;
+  return 3;
 }
 
 function computeOnboardingOrder(
@@ -522,14 +582,29 @@ function computeOnboardingOrder(
   const visited = new Set<string>();
   const ordered: OnboardingStep[] = [];
 
-  // Seed BFS with entry points sorted by out-degree descending so real orchestrators come first
+  // True named entry points (main.tsx, index.ts, main.py, etc.) with lowest in-degree & shallowest depth rank first
   const seeds = [...entryPoints].sort((a, b) => {
+    const aNamed = isNamedEntryPoint(a) ? 0 : 1;
+    const bNamed = isNamedEntryPoint(b) ? 0 : 1;
+    if (aNamed !== bNamed) return aNamed - bNamed;
+
     const na = nodeMap.get(a)!;
     const nb = nodeMap.get(b)!;
+    const aZeroIn = na.inDegree === 0 ? 0 : 1;
+    const bZeroIn = nb.inDegree === 0 ? 0 : 1;
+    if (aZeroIn !== bZeroIn) return aZeroIn - bZeroIn;
+
+    const aPrio = entryRankPriority(a);
+    const bPrio = entryRankPriority(b);
+    if (aPrio !== bPrio) return aPrio - bPrio;
+
+    const aDepth = a.split('/').length;
+    const bDepth = b.split('/').length;
+    if (aDepth !== bDepth) return aDepth - bDepth;
+
     return nb.outDegree - na.outDegree || nb.loc - na.loc || a.localeCompare(b);
   });
 
-  // Fallback if repository has no detected entry points: start from highest in-degree files
   const fallbackSeeds =
     seeds.length > 0
       ? seeds
@@ -539,21 +614,22 @@ function computeOnboardingOrder(
           .slice(0, 3)
           .map((n) => n.path);
 
-  const queue: string[] = [];
-  for (const seed of fallbackSeeds) {
-    if (!visited.has(seed)) {
-      visited.add(seed);
-      queue.push(seed);
-    }
-  }
+  const primarySeed = fallbackSeeds[0];
+  if (!primarySeed) return [];
 
-  while (queue.length > 0 && ordered.length < MAX_STEPS) {
-    const current = queue.shift()!;
-    const node = nodeMap.get(current);
-    if (!node) continue;
+  // Emit true primary entry point #1, then expand frontier picking highest-in-degree hubs first
+  const frontier = new Set<string>();
+  const seedSet = new Set(fallbackSeeds);
 
-    if (!isTestFile(current) && !isDeclarationFile(current)) {
-      const isEntry = entryPoints.includes(current);
+  const pushNode = (path: string) => {
+    if (visited.has(path) || ordered.length >= MAX_STEPS) return;
+    visited.add(path);
+    frontier.delete(path);
+    const node = nodeMap.get(path);
+    if (!node) return;
+
+    if (!isTestFile(path) && !isDeclarationFile(path)) {
+      const isEntry = entryPoints.includes(path);
       const role: OnboardingStep['role'] = isEntry
         ? 'entry'
         : node.inDegree >= 2
@@ -567,16 +643,16 @@ function computeOnboardingOrder(
             ? `Entry point that coordinates ${node.outDegree} internal module${node.outDegree === 1 ? '' : 's'}.`
             : 'Likely entry point where execution starts.';
       } else if (node.inDegree >= 2) {
-        reason = `Shared dependency imported by ${node.inDegree} files (${node.loc} LOC).`;
+        reason = `Shared hub imported by ${node.inDegree} files (${node.loc} LOC).`;
       } else if (node.isCycleMember) {
-        reason = `Part of a circular dependency chain; inspect early to understand coupling.`;
+        reason = 'Part of a circular dependency chain; inspect early to understand coupling.';
       } else {
         reason = `Reachable from entry points; ${node.loc} LOC with complexity ${node.complexity}.`;
       }
 
       ordered.push({
         rank: ordered.length + 1,
-        path: current,
+        path,
         reason,
         role,
         inDegree: node.inDegree,
@@ -584,22 +660,37 @@ function computeOnboardingOrder(
       });
     }
 
-    // Traverse neighbors sorted by most-depended-upon (in-degree) first
-    const neighbors = [...(adjacency.get(current) ?? [])].sort((a, b) => {
-      const na = nodeMap.get(a);
-      const nb = nodeMap.get(b);
-      return (nb?.inDegree ?? 0) - (na?.inDegree ?? 0) || (nb?.complexity ?? 0) - (na?.complexity ?? 0) || a.localeCompare(b);
-    });
-
-    for (const next of neighbors) {
+    for (const next of adjacency.get(path) ?? []) {
       if (!visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
+        frontier.add(next);
       }
+    }
+  };
+
+  pushNode(primarySeed);
+  for (const extraSeed of fallbackSeeds.slice(1)) {
+    if (!visited.has(extraSeed)) {
+      frontier.add(extraSeed);
     }
   }
 
-  // If fewer than MAX_STEPS reachable from entry points, fill with remaining highest in-degree files
+  while (frontier.size > 0 && ordered.length < MAX_STEPS) {
+    // Pick next reachable node: hubs (highest in-degree) first, then secondary entries, then complexity/LOC
+    const nextBest = Array.from(frontier).sort((a, b) => {
+      const na = nodeMap.get(a);
+      const nb = nodeMap.get(b);
+      const inDiff = (nb?.inDegree ?? 0) - (na?.inDegree ?? 0);
+      if (inDiff !== 0) return inDiff;
+      const seedDiff = (seedSet.has(a) ? 0 : 1) - (seedSet.has(b) ? 0 : 1);
+      if (seedDiff !== 0) return seedDiff;
+      return (nb?.complexity ?? 0) - (na?.complexity ?? 0) || (nb?.loc ?? 0) - (na?.loc ?? 0) || a.localeCompare(b);
+    })[0];
+
+    if (!nextBest) break;
+    pushNode(nextBest);
+  }
+
+  // Fill remaining slots with unvisited hubs/core files if entry reachability was narrow
   if (ordered.length < MAX_STEPS) {
     const remaining = Array.from(nodeMap.values())
       .filter(
@@ -618,7 +709,7 @@ function computeOnboardingOrder(
         path: node.path,
         reason:
           node.inDegree > 0
-            ? `Imported by ${node.inDegree} file${node.inDegree === 1 ? '' : 's'} outside the main entry path.`
+            ? `Imported by ${node.inDegree} file${node.inDegree === 1 ? '' : 's'} outside the primary entry path.`
             : `Standalone module (${node.loc} LOC) with no inbound links.`,
         role: node.inDegree >= 2 ? 'hub' : 'core',
         inDegree: node.inDegree,

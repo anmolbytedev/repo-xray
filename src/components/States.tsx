@@ -1,12 +1,17 @@
+import { Suspense, lazy } from 'react';
 import { AlertTriangle, ArrowUpRight, Clock, Trash2 } from 'lucide-react';
-import type { AnalysisProgress, AnalyzerError } from '../analyzer';
+import type { AnalysisProgress, AnalyzerError } from '../analyzer/types';
 import { formatRelativeTime } from '../lib/format';
 import type { HistoryEntry } from '../lib/storage';
+
+const MiniSamplePreview = lazy(() =>
+  import('./MiniSamplePreview').then((m) => ({ default: m.MiniSamplePreview }))
+);
 
 interface EmptyStateProps {
   history: HistoryEntry[];
   onSelectRepo: (fullName: string, isSample: boolean) => void;
-  onLoadSample: () => void;
+  onLoadSample: (focusPath?: string) => void;
   onClearHistory: () => void;
 }
 
@@ -23,117 +28,107 @@ export function EmptyState({
   onClearHistory,
 }: EmptyStateProps) {
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 sm:py-14">
-      <div className="max-w-2xl">
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100 sm:text-3xl [text-wrap:balance]">
-          Inspect dependencies, cycles, and risk hotspots in any public GitHub repo.
-        </h1>
-        <p className="mt-3 text-sm leading-relaxed text-zinc-400">
-          Paste a GitHub URL or <span className="font-mono text-zinc-200">owner/repo</span> above.
-          Repo X-Ray runs static import analysis directly in your browser using the public GitHub
-          API — no backend, no accounts, and no secrets required. Supports JavaScript, TypeScript,
-          and Python up to 400 files per scan.
-        </p>
-
-        <div className="mt-6 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onLoadSample}
-            className="h-9 rounded-md bg-zinc-100 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
-          >
-            Analyze sample-shop demo
-          </button>
-          <span className="text-xs text-zinc-400">
-            Offline 9-file fixture with one intentional cycle and one dead-code candidate.
-          </span>
-        </div>
-
-        <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-zinc-800/80 pt-4 text-xs text-zinc-400">
-          <span>Public examples:</span>
-          {EXAMPLE_REPOS.map((ex) => (
-            <button
-              key={ex.slug}
-              type="button"
-              onClick={() => onSelectRepo(ex.slug, false)}
-              className="font-mono text-zinc-300 underline decoration-zinc-700 underline-offset-4 transition-colors hover:text-sky-400 hover:decoration-sky-400/60"
-            >
-              {ex.slug}{' '}
-              <span className="font-sans text-zinc-400">({ex.lang})</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <section className="mt-10 grid grid-cols-1 gap-px border border-zinc-800 bg-zinc-800 sm:grid-cols-3">
-        <div className="bg-zinc-950 p-5">
-          <h2 className="text-xs font-semibold text-zinc-200">Dependency graph</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Resolves relative imports, index files, <span className="font-mono">@/</span> aliases,
-            and Python modules. Flags Tarjan strongly connected components as circular imports.
+    <main className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 lg:py-10">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_1.1fr] lg:items-start">
+        {/* Left: Brief developer-tool intro, action, examples, and recent scans */}
+        <div>
+          <h1 className="max-w-xl text-xl font-semibold tracking-tight text-zinc-100 sm:text-2xl [text-wrap:balance]">
+            Inspect dependencies, cycles, and risk hotspots in any public GitHub repo.
+          </h1>
+          <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-zinc-400">
+            Paste a GitHub URL or <span className="font-mono text-zinc-200">owner/repo</span> above.
+            Static JS, TS, and Python analysis runs directly in your browser against{' '}
+            <span className="font-mono text-zinc-300">api.github.com</span> — zero backend, zero
+            accounts, up to 400 files per scan.
           </p>
-        </div>
-        <div className="bg-zinc-950 p-5">
-          <h2 className="text-xs font-semibold text-zinc-200">Risk heuristic</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Ranks files 0–100 using branch complexity (35%), in-degree centrality (30%), size
-            (20%), and out-degree (15%). Heuristic only — never predicts bugs directly.
-          </p>
-        </div>
-        <div className="bg-zinc-950 p-5">
-          <h2 className="text-xs font-semibold text-zinc-200">Onboarding &amp; cleanup</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-            Builds a top-10 reading order from entry points via BFS and lists unreferenced
-            dead-code candidates you should verify before deleting.
-          </p>
-        </div>
-      </section>
 
-      {history.length > 0 && (
-        <section className="mt-10">
-          <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
-            <h2 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-              <Clock className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-              Recent analyses
-            </h2>
+          <div className="mt-5 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={onClearHistory}
-              className="flex items-center gap-1 text-xs text-zinc-400 transition-colors hover:text-zinc-200"
+              onClick={() => onLoadSample()}
+              className="h-10 rounded-md bg-zinc-100 px-4 text-xs font-semibold text-zinc-950 transition-colors duration-150 hover:bg-white sm:h-9"
             >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              Clear history
+              Analyze sample-shop
             </button>
+            <span className="text-xs text-zinc-400">
+              Instant 9-file fixture · or click any node in the preview
+            </span>
           </div>
-          <ul className="divide-y divide-zinc-800/80 border-b border-zinc-800">
-            {history.map((item) => (
-              <li key={`${item.fullName}:${item.branch}`}>
+
+          <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-zinc-800/80 pt-4 text-xs text-zinc-400">
+            <span>Public examples:</span>
+            {EXAMPLE_REPOS.map((ex) => (
+              <button
+                key={ex.slug}
+                type="button"
+                onClick={() => onSelectRepo(ex.slug, false)}
+                className="min-h-[32px] font-mono text-zinc-300 underline decoration-zinc-700 underline-offset-4 transition-colors duration-150 hover:text-sky-400 hover:decoration-sky-400/60"
+              >
+                {ex.slug} <span className="font-sans text-zinc-500">({ex.lang})</span>
+              </button>
+            ))}
+          </div>
+
+          {history.length > 0 && (
+            <section className="mt-6">
+              <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                <h2 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+                  <Clock className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                  Recent analyses
+                </h2>
                 <button
                   type="button"
-                  onClick={() => onSelectRepo(item.fullName, item.isSample)}
-                  className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-left transition-colors hover:bg-zinc-900/60 sm:px-2"
+                  onClick={onClearHistory}
+                  className="flex min-h-[32px] items-center gap-1 text-xs text-zinc-400 transition-colors duration-150 hover:text-zinc-200"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-mono text-xs font-medium text-zinc-100">
-                      {item.fullName}
-                    </span>
-                    <span className="text-[11px] text-zinc-400">{item.branch}</span>
-                    {item.isSample && (
-                      <span className="text-[11px] text-sky-400">sample</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-400 tabular-nums">
-                    <span>{item.files} files</span>
-                    <span>{item.cycles} cycles</span>
-                    <span>{item.deadCandidates} dead cand.</span>
-                    <span className="font-sans">{formatRelativeTime(item.analyzedAt)}</span>
-                    <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                  </div>
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  Clear history
                 </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+              </div>
+              <ul className="divide-y divide-zinc-800/80 border-b border-zinc-800">
+                {history.map((item) => (
+                  <li key={`${item.fullName}:${item.branch}`}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRepo(item.fullName, item.isSample)}
+                      className="flex min-h-[40px] w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-left transition-colors duration-150 hover:bg-zinc-900/60 sm:px-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono text-xs font-medium text-zinc-100">
+                          {item.fullName}
+                        </span>
+                        <span className="text-[11px] text-zinc-400">{item.branch}</span>
+                        {item.isSample && (
+                          <span className="text-[11px] text-sky-400">sample</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-400 tabular-nums">
+                        <span>{item.files} files</span>
+                        <span>{item.cycles} cycles</span>
+                        <span className="font-sans">{formatRelativeTime(item.analyzedAt)}</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        {/* Right: Live rendered sample-shop preview */}
+        <Suspense
+          fallback={
+            <div className="flex flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/40">
+              <div className="h-[41px] border-b border-zinc-800 bg-zinc-950" />
+              <div className="h-[280px] w-full bg-[#0c0c0f] sm:h-[310px]" />
+              <div className="h-[54px] border-t border-zinc-800 bg-zinc-950" />
+            </div>
+          }
+        >
+          <MiniSamplePreview onOpenSample={onLoadSample} />
+        </Suspense>
+      </div>
     </main>
   );
 }
@@ -164,14 +159,14 @@ export function LoadingState({ progress, repoLabel, onCancel }: LoadingStateProp
         <button
           type="button"
           onClick={onCancel}
-          className="h-8 rounded-md border border-zinc-700 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          className="h-10 rounded-md border border-zinc-700 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 transition-colors duration-150 hover:bg-zinc-800 sm:h-8"
         >
           Cancel analysis
         </button>
       </div>
 
       {ratio !== null && (
-        <div className="mt-3 h-1 w-full overflow-hidden bg-zinc-900">
+        <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-zinc-900">
           <div
             className="h-full bg-sky-400 transition-transform duration-150 ease-out"
             style={{
@@ -184,7 +179,7 @@ export function LoadingState({ progress, repoLabel, onCancel }: LoadingStateProp
       )}
 
       {/* Skeleton matching final report layout */}
-      <div className="mt-6 grid grid-cols-2 gap-px border border-zinc-800 bg-zinc-800 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-zinc-800 bg-zinc-800 sm:grid-cols-3 lg:grid-cols-6">
         {Array.from({ length: 6 }).map((_, idx) => (
           <div key={idx} className="bg-zinc-950 p-4">
             <div className="h-3 w-16 rounded bg-zinc-800/80" />
@@ -193,10 +188,10 @@ export function LoadingState({ progress, repoLabel, onCancel }: LoadingStateProp
         ))}
       </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
-        <div className="h-[520px] rounded-md border border-zinc-800 bg-zinc-900/40 p-4">
-          <div className="h-8 w-64 rounded bg-zinc-800/70" />
-          <div className="mt-8 flex h-[400px] items-center justify-center">
+      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-[1.25fr_1fr]">
+        <div className="h-[460px] rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
+          <div className="h-7 w-64 rounded bg-zinc-800/70" />
+          <div className="mt-8 flex h-[340px] items-center justify-center">
             <div className="text-xs text-zinc-400">
               {progress.completed !== undefined && progress.total
                 ? `Fetching source files (${progress.completed} / ${progress.total})...`
@@ -204,7 +199,7 @@ export function LoadingState({ progress, repoLabel, onCancel }: LoadingStateProp
             </div>
           </div>
         </div>
-        <div className="h-[520px] rounded-md border border-zinc-800 bg-zinc-900/40 p-4">
+        <div className="h-[460px] rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
           <div className="h-4 w-32 rounded bg-zinc-800/70" />
           <div className="mt-4 space-y-3">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -241,7 +236,7 @@ export function ErrorState({ error, onRetry, onLoadSample, onDismiss }: ErrorSta
     <main className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
       <div
         role="alert"
-        className="rounded-md border border-red-900/70 bg-zinc-900/80 p-6"
+        className="rounded-lg border border-red-900/70 bg-zinc-900/80 p-6"
       >
         <div className="flex items-start gap-3">
           <AlertTriangle
@@ -262,7 +257,7 @@ export function ErrorState({ error, onRetry, onLoadSample, onDismiss }: ErrorSta
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="h-8 rounded-md bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
+                  className="h-10 rounded-md bg-zinc-100 px-3.5 text-xs font-semibold text-zinc-950 transition-colors duration-150 hover:bg-white sm:h-8"
                 >
                   Try again
                 </button>
@@ -270,14 +265,14 @@ export function ErrorState({ error, onRetry, onLoadSample, onDismiss }: ErrorSta
               <button
                 type="button"
                 onClick={onLoadSample}
-                className="h-8 rounded-md border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-medium text-zinc-100 transition-colors hover:border-zinc-600 hover:bg-zinc-800"
+                className="h-10 rounded-md border border-zinc-700 bg-zinc-950 px-3.5 text-xs font-medium text-zinc-100 transition-colors duration-150 hover:border-zinc-600 hover:bg-zinc-800 sm:h-8"
               >
                 Run sample-shop demo
               </button>
               <button
                 type="button"
                 onClick={onDismiss}
-                className="h-8 rounded-md px-3 text-xs text-zinc-400 transition-colors hover:text-zinc-200"
+                className="h-10 rounded-md px-3 text-xs text-zinc-400 transition-colors duration-150 hover:text-zinc-200 sm:h-8"
               >
                 Back
               </button>

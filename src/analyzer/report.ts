@@ -60,6 +60,7 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
     skippedFiles: input.skipped.length,
     totalEdges: graph.edges.length,
     totalExternalPackages: graph.externalPackages.length,
+    totalBuiltinModules: graph.builtinModules.length,
     totalLoc,
     cycleCount: cycles.length,
     filesInCycles,
@@ -148,7 +149,8 @@ export function formatReportAsMarkdown(report: AnalysisReport): string {
   lines.push('| --- | ---: |');
   lines.push(`| Analyzed source files | ${summary.analyzedFiles} |`);
   lines.push(`| Internal dependency edges | ${summary.totalEdges} |`);
-  lines.push(`| External packages referenced | ${summary.totalExternalPackages} |`);
+  lines.push(`| Third-party packages referenced | ${summary.totalExternalPackages} |`);
+  lines.push(`| Builtin / stdlib modules referenced | ${summary.totalBuiltinModules} |`);
   lines.push(`| Non-blank code lines (LOC) | ${summary.totalLoc.toLocaleString()} |`);
   lines.push(`| Circular dependency groups | ${summary.cycleCount} (${summary.filesInCycles} files) |`);
   lines.push(`| Dead-code candidates (verify before deleting) | ${summary.deadCodeCandidateCount} |`);
@@ -214,12 +216,23 @@ export function formatReportAsMarkdown(report: AnalysisReport): string {
   lines.push('');
 
   if (report.graph.externalPackages.length > 0) {
-    lines.push('## Top External Packages');
+    lines.push('## Top Third-Party Packages');
     lines.push('');
     lines.push('| Package | References |');
     lines.push('| --- | ---: |');
     for (const pkg of report.graph.externalPackages.slice(0, 15)) {
       lines.push(`| \`${escapeMdCell(pkg.name)}\` | ${pkg.count} |`);
+    }
+    lines.push('');
+  }
+
+  if (report.graph.builtinModules.length > 0) {
+    lines.push('## Builtin & Standard Library Modules');
+    lines.push('');
+    lines.push('| Module | References |');
+    lines.push('| --- | ---: |');
+    for (const mod of report.graph.builtinModules.slice(0, 15)) {
+      lines.push(`| \`${escapeMdCell(mod.name)}\` | ${mod.count} |`);
     }
     lines.push('');
   }

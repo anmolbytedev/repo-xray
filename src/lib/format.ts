@@ -38,7 +38,7 @@ export function riskColorHex(level: RiskLevel): string {
     case 'medium':
       return '#f59e0b';
     case 'low':
-      return '#38bdf8';
+      return '#22c55e';
   }
 }
 
@@ -49,7 +49,7 @@ export function riskTextClass(level: RiskLevel): string {
     case 'medium':
       return 'text-amber-400';
     case 'low':
-      return 'text-sky-400';
+      return 'text-emerald-400';
   }
 }
 

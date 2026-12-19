@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react';
-import type { FileMetrics, RiskScore } from '../analyzer';
+import type { FileMetrics, RiskScore } from '../analyzer/types';
 import { dirPrefix, riskLabel, riskTextClass, shortFileName } from '../lib/format';
 
 type SortKey = 'score' | 'path' | 'complexity' | 'inDegree' | 'outDegree' | 'loc';
@@ -95,14 +95,17 @@ export function RiskTable({
   };
 
   return (
-    <section aria-labelledby="risk-table-heading" className="rounded-md border border-zinc-800 bg-zinc-950">
+    <section
+      aria-labelledby="risk-table-heading"
+      className="flex flex-col rounded-lg border border-zinc-800 bg-zinc-900/30"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
         <div>
-          <h2 id="risk-table-heading" className="text-sm font-semibold text-zinc-100">
+          <h2 id="risk-table-heading" className="text-[13px] font-semibold text-zinc-100">
             Riskiest files
           </h2>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Relative heuristic score (0–100). Select any row to highlight and inspect it in the graph.
+            Relative heuristic score (0–100). Select any row to inspect it in the graph.
           </p>
         </div>
 
@@ -112,7 +115,7 @@ export function RiskTable({
               Filter risk table by file path
             </label>
             <Search
-              className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
               aria-hidden="true"
             />
             <input
@@ -121,14 +124,14 @@ export function RiskTable({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter path..."
-              className="h-8 w-44 rounded border border-zinc-800 bg-zinc-900 pr-2.5 pl-7 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400"
+              className="h-9 w-40 rounded-md border border-zinc-800 bg-zinc-950 pr-2.5 pl-8 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:border-sky-400 sm:h-7 sm:text-[11px]"
             />
           </div>
 
           <div
             role="group"
             aria-label="Filter by risk level"
-            className="flex items-center rounded border border-zinc-800 bg-zinc-900 p-0.5"
+            className="flex items-center rounded-md border border-zinc-800 bg-zinc-950 p-0.5"
           >
             {(
               [
@@ -142,7 +145,7 @@ export function RiskTable({
                 type="button"
                 aria-pressed={levelFilter === opt.id}
                 onClick={() => setLevelFilter(opt.id)}
-                className={`whitespace-nowrap rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`h-8 whitespace-nowrap rounded px-2.5 text-[11px] font-medium transition-colors duration-150 sm:h-6 ${
                   levelFilter === opt.id
                     ? 'bg-zinc-800 text-zinc-100'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -155,30 +158,29 @@ export function RiskTable({
         </div>
       </div>
 
-      {/* Breakdown color legend */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-800/80 bg-zinc-900/40 px-4 py-1.5 text-[11px] text-zinc-400">
-        <span>Breakdown bar:</span>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-800/80 bg-zinc-950/60 px-4 py-1.5 text-[11px] text-zinc-400">
+        <span>Breakdown:</span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2.5 bg-red-500" aria-hidden="true" />
+          <span className="h-1.5 w-2.5 bg-red-500" aria-hidden="true" />
           Complexity 35%
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2.5 bg-amber-500" aria-hidden="true" />
-          Centrality (In) 30%
+          <span className="h-1.5 w-2.5 bg-amber-500" aria-hidden="true" />
+          Centrality 30%
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2.5 bg-sky-400" aria-hidden="true" />
-          Size (LOC) 20%
+          <span className="h-1.5 w-2.5 bg-emerald-500" aria-hidden="true" />
+          Size 20%
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2.5 bg-zinc-400" aria-hidden="true" />
-          Out-degree 15%
+          <span className="h-1.5 w-2.5 bg-zinc-400" aria-hidden="true" />
+          Out 15%
         </span>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="max-h-[460px] overflow-auto">
         <table className="w-full border-collapse text-left text-xs">
-          <thead>
+          <thead className="sticky top-0 z-10 bg-zinc-950">
             <tr className="border-b border-zinc-800 text-[11px] font-medium text-zinc-400">
               <th scope="col" aria-sort={getAriaSort('path')} className="px-4 py-2.5">
                 <button
@@ -198,8 +200,8 @@ export function RiskTable({
                   Risk {renderSortIcon('score')}
                 </button>
               </th>
-              <th scope="col" className="hidden min-w-[180px] px-3 py-2.5 md:table-cell">
-                Breakdown
+              <th scope="col" className="hidden min-w-[140px] px-3 py-2.5 md:table-cell">
+                Factors
               </th>
               <th scope="col" aria-sort={getAriaSort('complexity')} className="px-3 py-2.5 text-right">
                 <button
@@ -254,11 +256,11 @@ export function RiskTable({
                   <tr
                     key={risk.path}
                     onClick={() => onSelectPath(risk.path)}
-                    className={`cursor-pointer transition-colors ${
+                    className={`cursor-pointer transition-colors duration-150 ${
                       isSelected ? 'bg-sky-500/10' : 'hover:bg-zinc-900/80'
                     }`}
                   >
-                    <td className="max-w-[300px] px-4 py-2">
+                    <td className="max-w-[260px] px-4 py-2">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -267,8 +269,8 @@ export function RiskTable({
                         }}
                         className="block w-full truncate text-left font-mono text-xs"
                       >
-                        <span className="text-zinc-500">{dirPrefix(risk.path)}</span>
-                        <span className={isSelected ? 'text-sky-300 font-medium' : 'text-zinc-100'}>
+                        <span className="text-zinc-400">{dirPrefix(risk.path)}</span>
+                        <span className={isSelected ? 'font-medium text-sky-300' : 'text-zinc-100'}>
                           {shortFileName(risk.path)}
                         </span>
                       </button>
@@ -291,12 +293,12 @@ export function RiskTable({
                     </td>
                     <td className="hidden px-3 py-2 md:table-cell">
                       <div
-                        className="flex h-2 w-full max-w-[200px] overflow-hidden bg-zinc-800"
+                        className="flex h-1.5 w-full max-w-[160px] overflow-hidden rounded-sm bg-zinc-800"
                         title={`Complexity ${complexity} + Centrality ${centrality} + Size ${size} + Out ${outDegree} = ${risk.score}`}
                       >
                         <div className="h-full bg-red-500" style={{ width: `${complexity}%` }} />
                         <div className="h-full bg-amber-500" style={{ width: `${centrality}%` }} />
-                        <div className="h-full bg-sky-400" style={{ width: `${size}%` }} />
+                        <div className="h-full bg-emerald-500" style={{ width: `${size}%` }} />
                         <div className="h-full bg-zinc-400" style={{ width: `${outDegree}%` }} />
                       </div>
                     </td>

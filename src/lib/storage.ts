@@ -1,24 +1,45 @@
-import { z } from 'zod';
-import type { AnalysisReport } from '../analyzer';
+import type { AnalysisReport } from '../analyzer/types';
 
 const HISTORY_KEY = 'repo-xray:recent-analyses:v1';
 const MAX_HISTORY_ITEMS = 8;
 
-const HistoryEntrySchema = z.object({
-  fullName: z.string().min(1),
-  branch: z.string().min(1),
-  analyzedAt: z.string().min(1),
-  isSample: z.boolean(),
-  files: z.number().int().nonnegative(),
-  edges: z.number().int().nonnegative(),
-  cycles: z.number().int().nonnegative(),
-  deadCandidates: z.number().int().nonnegative(),
-  maxRisk: z.number().min(0).max(100),
-});
+export interface HistoryEntry {
+  fullName: string;
+  branch: string;
+  analyzedAt: string;
+  isSample: boolean;
+  files: number;
+  edges: number;
+  cycles: number;
+  deadCandidates: number;
+  maxRisk: number;
+}
 
-export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;
+function isNonNegativeInt(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 0;
+}
 
-const HistoryListSchema = z.array(HistoryEntrySchema);
+function isValidHistoryEntry(value: unknown): value is HistoryEntry {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.fullName === 'string' &&
+    v.fullName.length > 0 &&
+    typeof v.branch === 'string' &&
+    v.branch.length > 0 &&
+    typeof v.analyzedAt === 'string' &&
+    v.analyzedAt.length > 0 &&
+    typeof v.isSample === 'boolean' &&
+    isNonNegativeInt(v.files) &&
+    isNonNegativeInt(v.edges) &&
+    isNonNegativeInt(v.cycles) &&
+    isNonNegativeInt(v.deadCandidates) &&
+    typeof v.maxRisk === 'number' &&
+    Number.isFinite(v.maxRisk) &&
+    v.maxRisk >= 0 &&
+    v.maxRisk <= 100
+  );
+}
 
 export function loadHistory(): HistoryEntry[] {
   if (typeof window === 'undefined') return [];
@@ -26,8 +47,8 @@ export function loadHistory(): HistoryEntry[] {
     const raw = window.localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const parsedJson: unknown = JSON.parse(raw);
-    const result = HistoryListSchema.safeParse(parsedJson);
-    return result.success ? result.data.slice(0, MAX_HISTORY_ITEMS) : [];
+    if (!Array.isArray(parsedJson)) return [];
+    return parsedJson.filter(isValidHistoryEntry).slice(0, MAX_HISTORY_ITEMS);
   } catch {
     return [];
   }
@@ -47,7 +68,11 @@ export function saveHistoryEntry(report: AnalysisReport): HistoryEntry[] {
   };
 
   const existing = loadHistory().filter(
-    (item) => !(item.fullName.toLowerCase() === entry.fullName.toLowerCase() && item.branch === entry.branch)
+    (item) =>
+      !(
+        item.fullName.toLowerCase() === entry.fullName.toLowerCase() &&
+        item.branch === entry.branch
+      )
   );
   const next = [entry, ...existing].slice(0, MAX_HISTORY_ITEMS);
 

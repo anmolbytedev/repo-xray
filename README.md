@@ -159,9 +159,9 @@ node scripts/xray.mjs analyze --path . --repo owner/repo \
 
 ---
 
-## MCP Server (Claude Code, Cursor & Remote Cloudflare Worker)
+## MCP Server (Claude Code, Cursor & Cloudflare Worker)
 
-Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — run directly with `npx repo-xray-mcp`). It reuses `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
+Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — install and run directly with `npx repo-xray-mcp`). Now supports **TypeScript, JavaScript, Python, Go, Java, and Rust**, reusing `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
 
 ### Claude Code Setup (`.mcp.json` or `~/.claude.json`)
 
@@ -195,7 +195,7 @@ Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model 
 }
 ```
 
-> `GITHUB_TOKEN` is optional for public repositories (omit `"env"` if you don't need the 5,000 req/hr authenticated limit). To point Cursor or Claude Code at a hosted remote Worker instead, use `"url": "https://repo-xray-mcp.<your-subdomain>.workers.dev/mcp"`.
+> `GITHUB_TOKEN` is optional for public repositories (omit `"env"` if you don't need the 5,000 req/hr authenticated limit). Public hosted remote MCP endpoint: **coming soon** (use `npx repo-xray-mcp` locally or self-host the Worker below).
 
 ### Available MCP Tools & Example Prompts
 
@@ -206,9 +206,9 @@ Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model 
 | `file_impact(owner, repo, path, branch?)` | Transitive reverse-dependency impact for one file ranked by risk score | *"In `colinhacks/zod`, what breaks if I modify `src/types.ts`?"* |
 | `unused_audit(owner, repo, branch?, include_osv?)` | Knip-lite unused exports, unused/unlisted `package.json` deps, and OSV.dev advisory summary | *"Run an unused code and OSV audit on `anmolbytedev/repo-xray`."* |
 
-### Hosted Remote MCP (Cloudflare Workers Free Tier)
+### Self-Hosted Remote MCP (Cloudflare Workers Free Tier — Public Hosted Endpoint Coming Soon)
 
-`packages/mcp/src/worker.ts` implements a stateless Web Standard Streamable HTTP MCP server (`POST /mcp`, `GET /health`) with isolate caching:
+`packages/mcp/src/worker.ts` implements a stateless Web Standard Streamable HTTP MCP server (`POST /mcp`, `GET /health`) with isolate caching for deploying to your own Cloudflare Workers account:
 
 ```bash
 npm run build:mcp

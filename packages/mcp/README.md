@@ -1,6 +1,6 @@
 # repo-xray-mcp
 
-Model Context Protocol (MCP) server for **Repo X-Ray**, exposing public GitHub repository dependency analysis, Pull Request blast radius, transitive file impact, and Knip-lite + OSV dependency audits directly to AI coding tools (Claude Code, Cursor, etc.).
+Model Context Protocol (MCP) server for **Repo X-Ray**, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) (`npx repo-xray-mcp`). Now supports **TypeScript, JavaScript, Python, Go, Java, and Rust**, exposing public GitHub repository dependency analysis, Pull Request blast radius, transitive file impact, and Knip-lite + OSV dependency audits directly to AI coding tools (Claude Code, Cursor, etc.).
 
 ## Tools
 
@@ -11,7 +11,7 @@ Model Context Protocol (MCP) server for **Repo X-Ray**, exposing public GitHub r
 | `file_impact` | `owner`, `repo`, `path`, `branch?` | Transitive reverse-dependency impact for a single file ranked by risk |
 | `unused_audit` | `owner`, `repo`, `branch?`, `include_osv?` | Unused exports, unused `dependencies`/`devDependencies`, unlisted imports, and OSV.dev advisory summary |
 
-## Local Stdio Setup (`npx repo-xray-mcp`)
+## Local Stdio Setup (Published on npm: `npx repo-xray-mcp`)
 
 ### Claude Code (`~/.claude.json` or `.mcp.json`)
 
@@ -47,7 +47,9 @@ Model Context Protocol (MCP) server for **Repo X-Ray**, exposing public GitHub r
 
 `GITHUB_TOKEN` is optional for public repositories and raises GitHub REST API limits from 60 to 5,000 requests/hour. All responses are cached in memory per `owner/repo@branch`.
 
-## Remote Cloudflare Workers Deployment (Streamable HTTP)
+## Remote Cloudflare Workers Deployment (Self-Hosted; Public Hosted Endpoint Coming Soon)
+
+> A public hosted remote MCP endpoint is **coming soon**. You can self-host the Cloudflare Worker bundle on your own account today:
 
 Build the self-contained Worker bundle from the repo root and deploy with Wrangler (free tier compatible, no auth required for public repos):
 

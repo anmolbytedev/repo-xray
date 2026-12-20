@@ -159,7 +159,7 @@ node scripts/xray.mjs analyze --path . --repo owner/repo \
 
 ---
 
-## MCP Server (Claude Code, Cursor & Cloudflare Worker)
+## MCP Server (Claude Code & Cursor)
 
 Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — install and run directly with `npx repo-xray-mcp`). Now supports **TypeScript, JavaScript, Python, Go, Java, and Rust**, reusing `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
 
@@ -195,7 +195,7 @@ Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model 
 }
 ```
 
-> `GITHUB_TOKEN` is optional for public repositories (omit `"env"` if you don't need the 5,000 req/hr authenticated limit). Public hosted remote MCP endpoint: **coming soon** (use `npx repo-xray-mcp` locally or self-host the Worker below).
+> `GITHUB_TOKEN` is optional for public repositories (omit `"env"` if you don't need the 5,000 req/hr authenticated limit).
 
 ### Available MCP Tools & Example Prompts
 
@@ -205,18 +205,6 @@ Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model 
 | `pr_blast_radius(pr_url)` | Affected dependents ranked by risk & hop depth, deleted files at risk, cycles touched | *"Check the blast radius of `https://github.com/vercel/next.js/pull/12345` before I review it."* |
 | `file_impact(owner, repo, path, branch?)` | Transitive reverse-dependency impact for one file ranked by risk score | *"In `colinhacks/zod`, what breaks if I modify `src/types.ts`?"* |
 | `unused_audit(owner, repo, branch?, include_osv?)` | Knip-lite unused exports, unused/unlisted `package.json` deps, and OSV.dev advisory summary | *"Run an unused code and OSV audit on `anmolbytedev/repo-xray`."* |
-
-### Self-Hosted Remote MCP (Cloudflare Workers Free Tier — Public Hosted Endpoint Coming Soon)
-
-`packages/mcp/src/worker.ts` implements a stateless Web Standard Streamable HTTP MCP server (`POST /mcp`, `GET /health`) with isolate caching for deploying to your own Cloudflare Workers account:
-
-```bash
-npm run build:mcp
-cd packages/mcp
-npx wrangler deploy
-# Optional: increase GitHub API quota cleanly via Worker secret
-npx wrangler secret put GITHUB_TOKEN
-```
 
 ---
 

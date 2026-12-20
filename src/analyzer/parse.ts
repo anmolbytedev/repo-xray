@@ -24,6 +24,10 @@ export interface RawParseResult {
   parseNote: string | null;
   packageName?: string | null;
   hasEntrySignature?: boolean;
+  hasExportedSymbols?: boolean;
+  hasPublicClass?: boolean;
+  declaredTypeNames?: string[];
+  strippedCode?: string;
 }
 
 /**
@@ -549,6 +553,20 @@ function parseGo(content: string): RawParseResult {
       ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
       : null;
 
+  let hasExportedSymbols =
+    /^[ \t]*func[ \t]+(?:\([^)\n]*\)[ \t]*)?[A-Z]\w*[ \t]*[\[(]/m.test(strippedStrings) ||
+    /^[ \t]*type[ \t]+[A-Z]\w*\b/m.test(strippedStrings) ||
+    /^[ \t]*(?:var|const)[ \t]+[A-Z]\w*\b/m.test(strippedStrings);
+  if (!hasExportedSymbols) {
+    const varConstBlockRe = /^(?:var|const)[ \t]*\(([\s\S]*?)^\)/gm;
+    while ((match = varConstBlockRe.exec(strippedStrings)) !== null) {
+      if (/^[ \t]*[A-Z]\w*\b/m.test(match[1] ?? '')) {
+        hasExportedSymbols = true;
+        break;
+      }
+    }
+  }
+
   return {
     totalLines,
     loc,
@@ -559,6 +577,7 @@ function parseGo(content: string): RawParseResult {
     parseNote,
     packageName,
     hasEntrySignature,
+    hasExportedSymbols,
   };
 }
 
@@ -730,6 +749,16 @@ function parseJava(content: string): RawParseResult {
       ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
       : null;
 
+  const hasPublicClass =
+    /\bpublic\s+(?:(?:abstract|final|sealed|non-sealed|static)\s+)*(?:class|interface|enum|record|@interface)\s+[A-Za-z_]\w*/.test(
+      strippedStrings
+    );
+  const declaredTypeSet = new Set<string>();
+  const typeDeclRe = /\b(?:class|interface|enum|record)\s+([A-Za-z_]\w*)/g;
+  while ((match = typeDeclRe.exec(strippedStrings)) !== null) {
+    if (match[1]) declaredTypeSet.add(match[1]);
+  }
+
   return {
     totalLines,
     loc,
@@ -740,6 +769,9 @@ function parseJava(content: string): RawParseResult {
     parseNote,
     packageName,
     hasEntrySignature,
+    hasPublicClass,
+    declaredTypeNames: Array.from(declaredTypeSet),
+    strippedCode: strippedStrings,
   };
 }
 
@@ -1006,7 +1038,18 @@ function parseRust(content: string): RawParseResult {
       ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
       : null;
 
-  return { totalLines, loc, functions, classes, complexity, imports, parseNote };
+  const hasEntrySignature = /\bfn\s+main\s*\(/.test(strippedStrings);
+
+  return {
+    totalLines,
+    loc,
+    functions,
+    classes,
+    complexity,
+    imports,
+    parseNote,
+    hasEntrySignature,
+  };
 }
 
 export function parseSourceFile(

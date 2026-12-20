@@ -870,6 +870,8 @@ export function isConfigFile(filePath: string): boolean {
     ) ||
     /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) ||
     base === 'build.rs' ||
+    base === 'module-info.java' ||
+    base === 'package-info.java' ||
     /^\.[a-z]+rc\.[a-z]+$/.test(base) ||
     base === 'vite-env.d.ts'
   );
@@ -1064,12 +1066,180 @@ export function buildDependencyGraph(
     }
   }
 
+  // --- Language-aware dead-code liveness precomputation (Go / Java / Rust) ---
+  // 1. Go: group by directory + package name; whole package is dead only if unreferenced, not main,
+  //    has no tests, and is not a root/public-API library package.
+  const goModuleDirs = new Set(goModules.map((m) => m.dir));
+  const goFileGroup = new Map<string, string>();
+  const goGroupFiles = new Map<string, string[]>();
+  const goTestedKeys = new Set<string>();
+
+  for (const id of nodeIds) {
+    const node = nodeMap.get(id)!;
+    if (node.language !== 'go') continue;
+    const dir = dirname(id);
+    const parsed = parsedByPath.get(id);
+    const pkgName = (parsed?.packageName ?? basename(dir)) || '_';
+    const key = `${dir}::${pkgName}`;
+    goFileGroup.set(id, key);
+    const list = goGroupFiles.get(key) ?? [];
+    list.push(id);
+    goGroupFiles.set(key, list);
+
+    if (isTestFile(id)) {
+      goTestedKeys.add(key);
+      if (pkgName.endsWith('_test') && pkgName.length > 5) {
+        goTestedKeys.add(`${dir}::${pkgName.slice(0, -5)}`);
+      }
+    }
+  }
+
+  const liveGoPackages = new Set<string>();
+  for (const [key, pkgFiles] of goGroupFiles.entries()) {
+    const dir = dirname(pkgFiles[0]!);
+    const pkgName = parsedByPath.get(pkgFiles[0]!)?.packageName ?? basename(dir);
+    const isInternalDir = /(?:^|\/)internal(?:\/|$)/i.test(dir);
+    const isRootPkg = dir === '' || goModuleDirs.has(dir);
+    const hasMain =
+      pkgName === 'main' ||
+      pkgFiles.some((f) => !isTestFile(f) && (entrySignatureByPath.get(f) ?? false));
+    const hasTest = goTestedKeys.has(key);
+    const hasExternalRef = pkgFiles.some((f) =>
+      (reverseAdj.get(f) ?? []).some((src) => goFileGroup.get(src) !== key)
+    );
+    const hasExported =
+      !isInternalDir &&
+      pkgFiles.some((f) => !isTestFile(f) && Boolean(parsedByPath.get(f)?.hasExportedSymbols));
+
+    if (hasMain || hasTest || hasExternalRef || isRootPkg || hasExported) {
+      liveGoPackages.add(key);
+    }
+  }
+
+  // 2. Rust: BFS reachability from crate/binary entry roots (main.rs, lib.rs, src/bin/*.rs, fn main)
+  const rustNodes = nodeIds.filter((id) => nodeMap.get(id)!.language === 'rust');
+  const rustRootNodes: string[] = [];
+  for (const id of rustNodes) {
+    if (isTestFile(id) || isConfigFile(id)) continue;
+    const baseLower = basename(id).toLowerCase();
+    const isRustCrateRoot =
+      baseLower === 'main.rs' ||
+      baseLower === 'lib.rs' ||
+      /(?:^|\/)src\/bin\/[^/]+\.rs$/i.test(id) ||
+      Boolean(entrySignatureByPath.get(id));
+    if (isRustCrateRoot) {
+      rustRootNodes.push(id);
+    }
+  }
+  const hasRustRoots = rustRootNodes.length > 0;
+  const liveRustFiles = new Set<string>(rustRootNodes);
+  if (hasRustRoots) {
+    const queue = [...rustRootNodes];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      for (const next of adjacency.get(cur) ?? []) {
+        if (nodeMap.get(next)?.language === 'rust' && !liveRustFiles.has(next)) {
+          liveRustFiles.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  }
+
   // Identify large unimported non-test files as likely entry points too
   const locValues = Array.from(nodeMap.values())
     .map((n) => n.loc)
     .sort((a, b) => a - b);
   const medianLoc = locValues.length > 0 ? (locValues[Math.floor(locValues.length / 2)] ?? 0) : 0;
   const largeEntryThreshold = Math.max(120, medianLoc * 2);
+
+  // 3. Java: group by package; compute initial referenced/entry files and propagate same-package usage
+  const inferJavaPkg = (filePath: string): string => {
+    const parsedPkg = parsedByPath.get(filePath)?.packageName;
+    if (parsedPkg) return parsedPkg;
+    const stripped = normalizePosixPath(filePath).replace(JAVA_SOURCE_ROOT_RE, '');
+    const d = dirname(stripped);
+    return d ? d.replace(/\//g, '.') : '';
+  };
+
+  const javaPkgFiles = new Map<string, string[]>();
+  const javaFilePkg = new Map<string, string>();
+  const liveJavaFiles = new Set<string>();
+  const javaPkgReferencedByExternal = new Set<string>();
+
+  for (const id of nodeIds) {
+    const node = nodeMap.get(id)!;
+    if (node.language !== 'java') continue;
+    const pkg = inferJavaPkg(id);
+    javaFilePkg.set(id, pkg);
+    const list = javaPkgFiles.get(pkg) ?? [];
+    list.push(id);
+    javaPkgFiles.set(pkg, list);
+
+    const test = isTestFile(id);
+    const config = isConfigFile(id);
+    const decl = isDeclarationFile(id);
+    const nonTestInDeg = (reverseAdj.get(id) ?? []).filter(
+      (src) => src !== id && !isTestFile(src)
+    ).length;
+    const isEntry =
+      (isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDeg === 0) ||
+      (node.inDegree === 0 && !test && !config && !decl && node.loc >= largeEntryThreshold);
+
+    if (node.inDegree > 0 || isEntry) {
+      liveJavaFiles.add(id);
+      if (!test) {
+        javaPkgReferencedByExternal.add(pkg);
+      }
+    }
+  }
+
+  for (const [pkg, pkgFiles] of javaPkgFiles.entries()) {
+    if (pkgFiles.length < 2) continue;
+    const pkgIsReferenced = javaPkgReferencedByExternal.has(pkg);
+
+    // Build word-token sets per file in this package once for fast same-package reference checks
+    const tokensByFile = new Map<string, Set<string>>();
+    const getTokens = (fileId: string): Set<string> => {
+      const existing = tokensByFile.get(fileId);
+      if (existing) return existing;
+      const code = parsedByPath.get(fileId)?.strippedCode ?? '';
+      const words = new Set<string>(code.match(/\b[A-Za-z_]\w*\b/g) ?? []);
+      tokensByFile.set(fileId, words);
+      return words;
+    };
+
+    // Seed propagation from live files OR same-package test files
+    const queue = pkgFiles.filter((f) => liveJavaFiles.has(f) || isTestFile(f));
+    const queued = new Set<string>(queue);
+    let head = 0;
+
+    while (head < queue.length) {
+      const src = queue[head++]!;
+      const srcTokens = getTokens(src);
+
+      for (const target of pkgFiles) {
+        if (target === src || isTestFile(target) || liveJavaFiles.has(target)) continue;
+        const parsedTarget = parsedByPath.get(target);
+        const typeNames = parsedTarget?.declaredTypeNames ?? [];
+        const fallbackStem = stem(target);
+        const namesToCheck = typeNames.length > 0 ? typeNames : [fallbackStem];
+
+        const publicSiblingKept =
+          pkgIsReferenced && Boolean(parsedTarget?.hasPublicClass);
+        const referencedBySibling = namesToCheck.some((name) => srcTokens.has(name));
+
+        if (publicSiblingKept || referencedBySibling) {
+          liveJavaFiles.add(target);
+          if (!queued.has(target)) {
+            queued.add(target);
+            queue.push(target);
+          }
+        }
+      }
+    }
+  }
 
   const entryPoints: string[] = [];
   const deadCodeCandidates: DeadCodeCandidate[] = [];
@@ -1090,8 +1260,15 @@ export function buildDependencyGraph(
     const barrel = isBarrelFile(node);
     const namedEntry =
       isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDegree === 0;
+    const suppressLargeRootEntry = node.language === 'rust' && hasRustRoots && !liveRustFiles.has(id);
     const largeRootUnimported =
-      node.inDegree === 0 && !test && !config && !decl && !barrel && node.loc >= largeEntryThreshold;
+      node.inDegree === 0 &&
+      !test &&
+      !config &&
+      !decl &&
+      !barrel &&
+      !suppressLargeRootEntry &&
+      node.loc >= largeEntryThreshold;
 
     if (test) roles.push('test');
     if (config) roles.push('config');
@@ -1102,8 +1279,40 @@ export function buildDependencyGraph(
       entryPoints.push(id);
     }
 
-    const isDeadCandidate =
-      node.inDegree === 0 && !test && !config && !decl && !barrel && !namedEntry && !largeRootUnimported;
+    let isDeadCandidate = false;
+    let deadReason =
+      node.outDegree > 0
+        ? `Nothing imports this file, though it imports ${node.outDegree} internal module${node.outDegree === 1 ? '' : 's'}.`
+        : 'Nothing imports this file and it has no resolved internal imports.';
+
+    if (!test && !config && !decl && !barrel && !namedEntry && !largeRootUnimported) {
+      if (node.language === 'go') {
+        const groupKey = goFileGroup.get(id) ?? '';
+        if (!liveGoPackages.has(groupKey)) {
+          isDeadCandidate = true;
+          deadReason =
+            'Go package has no cross-package callers, no tests, and is outside public root packages.';
+        }
+      } else if (node.language === 'java') {
+        if (node.inDegree === 0 && !liveJavaFiles.has(id)) {
+          isDeadCandidate = true;
+        }
+      } else if (node.language === 'rust') {
+        if (hasRustRoots) {
+          if (!liveRustFiles.has(id)) {
+            isDeadCandidate = true;
+            deadReason =
+              node.inDegree === 0
+                ? 'Module is unreachable from crate entry roots (main.rs / lib.rs).'
+                : `Unreachable from crate entry roots (only referenced inside dead module subgraph).`;
+          }
+        } else if (node.inDegree === 0) {
+          isDeadCandidate = true;
+        }
+      } else if (node.inDegree === 0) {
+        isDeadCandidate = true;
+      }
+    }
 
     if (isDeadCandidate) {
       roles.push('dead-candidate');
@@ -1112,10 +1321,7 @@ export function buildDependencyGraph(
         loc: node.loc,
         complexity: node.complexity,
         language: node.language,
-        reason:
-          node.outDegree > 0
-            ? `Nothing imports this file, though it imports ${node.outDegree} internal module${node.outDegree === 1 ? '' : 's'}.`
-            : 'Nothing imports this file and it has no resolved internal imports.',
+        reason: deadReason,
       });
     }
 

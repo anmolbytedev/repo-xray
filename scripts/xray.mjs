@@ -5658,6 +5658,15 @@ function parseGo(content) {
 	const complexity = countMatches(strippedStrings, /\b(?:if|for|case|default)\b/g) + countMatches(strippedStrings, /&&|\|\|/g);
 	const openBraces = countMatches(strippedStrings, /\{/g);
 	const closeBraces = countMatches(strippedStrings, /\}/g);
+	const parseNote = Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null;
+	let hasExportedSymbols = /^[ \t]*func[ \t]+(?:\([^)\n]*\)[ \t]*)?[A-Z]\w*[ \t]*[\[(]/m.test(strippedStrings) || /^[ \t]*type[ \t]+[A-Z]\w*\b/m.test(strippedStrings) || /^[ \t]*(?:var|const)[ \t]+[A-Z]\w*\b/m.test(strippedStrings);
+	if (!hasExportedSymbols) {
+		const varConstBlockRe = /^(?:var|const)[ \t]*\(([\s\S]*?)^\)/gm;
+		while ((match = varConstBlockRe.exec(strippedStrings)) !== null) if (/^[ \t]*[A-Z]\w*\b/m.test(match[1] ?? "")) {
+			hasExportedSymbols = true;
+			break;
+		}
+	}
 	return {
 		totalLines,
 		loc,
@@ -5665,9 +5674,10 @@ function parseGo(content) {
 		classes,
 		complexity,
 		imports,
-		parseNote: Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null,
+		parseNote,
 		packageName,
-		hasEntrySignature
+		hasEntrySignature,
+		hasExportedSymbols
 	};
 }
 function stripJavaCommentsPreserveLines(source) {
@@ -5800,6 +5810,10 @@ function parseJava(content) {
 	const openBraces = countMatches(strippedStrings, /\{/g);
 	const closeBraces = countMatches(strippedStrings, /\}/g);
 	const parseNote = Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null;
+	const hasPublicClass = /\bpublic\s+(?:(?:abstract|final|sealed|non-sealed|static)\s+)*(?:class|interface|enum|record|@interface)\s+[A-Za-z_]\w*/.test(strippedStrings);
+	const declaredTypeSet = /* @__PURE__ */ new Set();
+	const typeDeclRe = /\b(?:class|interface|enum|record)\s+([A-Za-z_]\w*)/g;
+	while ((match = typeDeclRe.exec(strippedStrings)) !== null) if (match[1]) declaredTypeSet.add(match[1]);
 	return {
 		totalLines,
 		loc,
@@ -5809,7 +5823,10 @@ function parseJava(content) {
 		imports,
 		parseNote,
 		packageName,
-		hasEntrySignature
+		hasEntrySignature,
+		hasPublicClass,
+		declaredTypeNames: Array.from(declaredTypeSet),
+		strippedCode: strippedStrings
 	};
 }
 function stripRustCommentsPreserveLines(source) {
@@ -6018,7 +6035,8 @@ function parseRust(content) {
 		classes,
 		complexity,
 		imports,
-		parseNote: Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null
+		parseNote: Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null,
+		hasEntrySignature: /\bfn\s+main\s*\(/.test(strippedStrings)
 	};
 }
 function parseSourceFile(filePath, content, language) {
@@ -6867,7 +6885,7 @@ function isTestFile(filePath) {
 }
 function isConfigFile(filePath) {
 	const base = basename(filePath).toLowerCase();
-	return /^(?:vite|vitest|webpack|rollup|esbuild|jest|babel|eslint|prettier|tailwind|postcss|next|nuxt|svelte|astro|tsconfig|jsconfig|drizzle|playwright|cypress)\.config\.[a-z]+$/.test(base) || /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) || base === "build.rs" || /^\.[a-z]+rc\.[a-z]+$/.test(base) || base === "vite-env.d.ts";
+	return /^(?:vite|vitest|webpack|rollup|esbuild|jest|babel|eslint|prettier|tailwind|postcss|next|nuxt|svelte|astro|tsconfig|jsconfig|drizzle|playwright|cypress)\.config\.[a-z]+$/.test(base) || /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) || base === "build.rs" || base === "module-info.java" || base === "package-info.java" || /^\.[a-z]+rc\.[a-z]+$/.test(base) || base === "vite-env.d.ts";
 }
 function isDeclarationFile(filePath) {
 	return /\.d\.[cm]?ts$/i.test(filePath);
@@ -7004,9 +7022,123 @@ function buildDependencyGraph(files, options = {}) {
 	const cycles = findCyclesTarjan(nodeIds, adjacency);
 	const cycleFileSet = /* @__PURE__ */ new Set();
 	for (const cycle of cycles) for (const file of cycle.files) cycleFileSet.add(file);
+	const goModuleDirs = new Set(goModules.map((m) => m.dir));
+	const goFileGroup = /* @__PURE__ */ new Map();
+	const goGroupFiles = /* @__PURE__ */ new Map();
+	const goTestedKeys = /* @__PURE__ */ new Set();
+	for (const id of nodeIds) {
+		if (nodeMap.get(id).language !== "go") continue;
+		const dir = dirname(id);
+		const pkgName = (parsedByPath.get(id)?.packageName ?? basename(dir)) || "_";
+		const key = `${dir}::${pkgName}`;
+		goFileGroup.set(id, key);
+		const list = goGroupFiles.get(key) ?? [];
+		list.push(id);
+		goGroupFiles.set(key, list);
+		if (isTestFile(id)) {
+			goTestedKeys.add(key);
+			if (pkgName.endsWith("_test") && pkgName.length > 5) goTestedKeys.add(`${dir}::${pkgName.slice(0, -5)}`);
+		}
+	}
+	const liveGoPackages = /* @__PURE__ */ new Set();
+	for (const [key, pkgFiles] of goGroupFiles.entries()) {
+		const dir = dirname(pkgFiles[0]);
+		const pkgName = parsedByPath.get(pkgFiles[0])?.packageName ?? basename(dir);
+		const isInternalDir = /(?:^|\/)internal(?:\/|$)/i.test(dir);
+		const isRootPkg = dir === "" || goModuleDirs.has(dir);
+		const hasMain = pkgName === "main" || pkgFiles.some((f) => !isTestFile(f) && (entrySignatureByPath.get(f) ?? false));
+		const hasTest = goTestedKeys.has(key);
+		const hasExternalRef = pkgFiles.some((f) => (reverseAdj.get(f) ?? []).some((src) => goFileGroup.get(src) !== key));
+		const hasExported = !isInternalDir && pkgFiles.some((f) => !isTestFile(f) && Boolean(parsedByPath.get(f)?.hasExportedSymbols));
+		if (hasMain || hasTest || hasExternalRef || isRootPkg || hasExported) liveGoPackages.add(key);
+	}
+	const rustNodes = nodeIds.filter((id) => nodeMap.get(id).language === "rust");
+	const rustRootNodes = [];
+	for (const id of rustNodes) {
+		if (isTestFile(id) || isConfigFile(id)) continue;
+		const baseLower = basename(id).toLowerCase();
+		if (baseLower === "main.rs" || baseLower === "lib.rs" || /(?:^|\/)src\/bin\/[^/]+\.rs$/i.test(id) || Boolean(entrySignatureByPath.get(id))) rustRootNodes.push(id);
+	}
+	const hasRustRoots = rustRootNodes.length > 0;
+	const liveRustFiles = new Set(rustRootNodes);
+	if (hasRustRoots) {
+		const queue = [...rustRootNodes];
+		let head = 0;
+		while (head < queue.length) {
+			const cur = queue[head++];
+			for (const next of adjacency.get(cur) ?? []) if (nodeMap.get(next)?.language === "rust" && !liveRustFiles.has(next)) {
+				liveRustFiles.add(next);
+				queue.push(next);
+			}
+		}
+	}
 	const locValues = Array.from(nodeMap.values()).map((n) => n.loc).sort((a, b) => a - b);
 	const medianLoc = locValues.length > 0 ? locValues[Math.floor(locValues.length / 2)] ?? 0 : 0;
 	const largeEntryThreshold = Math.max(120, medianLoc * 2);
+	const inferJavaPkg = (filePath) => {
+		const parsedPkg = parsedByPath.get(filePath)?.packageName;
+		if (parsedPkg) return parsedPkg;
+		const d = dirname(normalizePosixPath(filePath).replace(JAVA_SOURCE_ROOT_RE, ""));
+		return d ? d.replace(/\//g, ".") : "";
+	};
+	const javaPkgFiles = /* @__PURE__ */ new Map();
+	const javaFilePkg = /* @__PURE__ */ new Map();
+	const liveJavaFiles = /* @__PURE__ */ new Set();
+	const javaPkgReferencedByExternal = /* @__PURE__ */ new Set();
+	for (const id of nodeIds) {
+		const node = nodeMap.get(id);
+		if (node.language !== "java") continue;
+		const pkg = inferJavaPkg(id);
+		javaFilePkg.set(id, pkg);
+		const list = javaPkgFiles.get(pkg) ?? [];
+		list.push(id);
+		javaPkgFiles.set(pkg, list);
+		const test = isTestFile(id);
+		const config = isConfigFile(id);
+		const decl = isDeclarationFile(id);
+		const nonTestInDeg = (reverseAdj.get(id) ?? []).filter((src) => src !== id && !isTestFile(src)).length;
+		const isEntry = isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDeg === 0 || node.inDegree === 0 && !test && !config && !decl && node.loc >= largeEntryThreshold;
+		if (node.inDegree > 0 || isEntry) {
+			liveJavaFiles.add(id);
+			if (!test) javaPkgReferencedByExternal.add(pkg);
+		}
+	}
+	for (const [pkg, pkgFiles] of javaPkgFiles.entries()) {
+		if (pkgFiles.length < 2) continue;
+		const pkgIsReferenced = javaPkgReferencedByExternal.has(pkg);
+		const tokensByFile = /* @__PURE__ */ new Map();
+		const getTokens = (fileId) => {
+			const existing = tokensByFile.get(fileId);
+			if (existing) return existing;
+			const code = parsedByPath.get(fileId)?.strippedCode ?? "";
+			const words = new Set(code.match(/\b[A-Za-z_]\w*\b/g) ?? []);
+			tokensByFile.set(fileId, words);
+			return words;
+		};
+		const queue = pkgFiles.filter((f) => liveJavaFiles.has(f) || isTestFile(f));
+		const queued = new Set(queue);
+		let head = 0;
+		while (head < queue.length) {
+			const src = queue[head++];
+			const srcTokens = getTokens(src);
+			for (const target of pkgFiles) {
+				if (target === src || isTestFile(target) || liveJavaFiles.has(target)) continue;
+				const parsedTarget = parsedByPath.get(target);
+				const typeNames = parsedTarget?.declaredTypeNames ?? [];
+				const fallbackStem = stem(target);
+				const namesToCheck = typeNames.length > 0 ? typeNames : [fallbackStem];
+				const publicSiblingKept = pkgIsReferenced && Boolean(parsedTarget?.hasPublicClass);
+				const referencedBySibling = namesToCheck.some((name) => srcTokens.has(name));
+				if (publicSiblingKept || referencedBySibling) {
+					liveJavaFiles.add(target);
+					if (!queued.has(target)) {
+						queued.add(target);
+						queue.push(target);
+					}
+				}
+			}
+		}
+	}
 	const entryPoints = [];
 	const deadCodeCandidates = [];
 	for (const id of nodeIds) {
@@ -7019,7 +7151,8 @@ function buildDependencyGraph(files, options = {}) {
 		const decl = isDeclarationFile(id);
 		const barrel = isBarrelFile(node);
 		const namedEntry = isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDegree === 0;
-		const largeRootUnimported = node.inDegree === 0 && !test && !config && !decl && !barrel && node.loc >= largeEntryThreshold;
+		const suppressLargeRootEntry = node.language === "rust" && hasRustRoots && !liveRustFiles.has(id);
+		const largeRootUnimported = node.inDegree === 0 && !test && !config && !decl && !barrel && !suppressLargeRootEntry && node.loc >= largeEntryThreshold;
 		if (test) roles.push("test");
 		if (config) roles.push("config");
 		if (decl) roles.push("declaration");
@@ -7028,14 +7161,34 @@ function buildDependencyGraph(files, options = {}) {
 			roles.push("entry");
 			entryPoints.push(id);
 		}
-		if (node.inDegree === 0 && !test && !config && !decl && !barrel && !namedEntry && !largeRootUnimported) {
+		let isDeadCandidate = false;
+		let deadReason = node.outDegree > 0 ? `Nothing imports this file, though it imports ${node.outDegree} internal module${node.outDegree === 1 ? "" : "s"}.` : "Nothing imports this file and it has no resolved internal imports.";
+		if (!test && !config && !decl && !barrel && !namedEntry && !largeRootUnimported) {
+			if (node.language === "go") {
+				const groupKey = goFileGroup.get(id) ?? "";
+				if (!liveGoPackages.has(groupKey)) {
+					isDeadCandidate = true;
+					deadReason = "Go package has no cross-package callers, no tests, and is outside public root packages.";
+				}
+			} else if (node.language === "java") {
+				if (node.inDegree === 0 && !liveJavaFiles.has(id)) isDeadCandidate = true;
+			} else if (node.language === "rust") {
+				if (hasRustRoots) {
+					if (!liveRustFiles.has(id)) {
+						isDeadCandidate = true;
+						deadReason = node.inDegree === 0 ? "Module is unreachable from crate entry roots (main.rs / lib.rs)." : `Unreachable from crate entry roots (only referenced inside dead module subgraph).`;
+					}
+				} else if (node.inDegree === 0) isDeadCandidate = true;
+			} else if (node.inDegree === 0) isDeadCandidate = true;
+		}
+		if (isDeadCandidate) {
 			roles.push("dead-candidate");
 			deadCodeCandidates.push({
 				path: id,
 				loc: node.loc,
 				complexity: node.complexity,
 				language: node.language,
-				reason: node.outDegree > 0 ? `Nothing imports this file, though it imports ${node.outDegree} internal module${node.outDegree === 1 ? "" : "s"}.` : "Nothing imports this file and it has no resolved internal imports."
+				reason: deadReason
 			});
 		}
 		if (roles.length === 0) roles.push("core");

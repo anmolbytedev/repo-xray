@@ -351,8 +351,8 @@ public class PaySvc {
         'java'
       ),
       makeFile(
-        'com/acme/plain/LegacyUtil.java',
-        `package com.acme.plain;
+        'com/acme/plain/legacy/LegacyUtil.java',
+        `package com.acme.plain.legacy;
 public class LegacyUtil {
   public int calc(int v) { return v > 0 ? v : 0; }
 }
@@ -378,7 +378,9 @@ public class LegacyUtil {
       'com/acme/plain/billing/PaySvc.java',
     ]);
     // Audit.java imported via `import static com.acme.plain.Audit.logEvent;` so NOT dead!
-    expect(report.deadCodeCandidates.map((d) => d.path)).toEqual(['com/acme/plain/LegacyUtil.java']);
+    expect(report.deadCodeCandidates.map((d) => d.path)).toEqual([
+      'com/acme/plain/legacy/LegacyUtil.java',
+    ]);
     expect(report.graph.builtinModules.map((m) => m.name)).toContain('java.time');
   });
 
@@ -595,3 +597,154 @@ fn it_works() { assert!(authorize()); }
     expect(sample.graph.externalPackages.map((p) => p.name)).toContain('thiserror');
   });
 });
+
+describe('Package & module dead-code semantics (Go, Java, Rust)', () => {
+  it('Go: treats root library package with zero internal imports (pflag-style) as 0 dead candidates', () => {
+    const goMod = `module github.com/spf13/pflag\n\ngo 1.21\n`;
+    const files: SourceFile[] = [
+      makeFile('flag.go', `package pflag\ntype FlagSet struct{}\nfunc NewFlagSet() *FlagSet { return &FlagSet{} }\n`, 'go'),
+      makeFile('bool.go', `package pflag\nfunc (f *FlagSet) Bool(name string) bool { return false }\n`, 'go'),
+      makeFile('int_slice.go', `package pflag\nfunc (f *FlagSet) IntSlice(name string) []int { return nil }\n`, 'go'),
+      makeFile('string.go', `package pflag\nfunc (f *FlagSet) String(name string) string { return "" }\n`, 'go'),
+      makeFile('duration.go', `package pflag\nimport "time"\nfunc (f *FlagSet) Duration(name string) time.Duration { return 0 }\n`, 'go'),
+    ];
+    const report = buildAnalysisReport({
+      repo: makeRepo('pflag', 'Go'),
+      files,
+      totalTreeFiles: 6,
+      skipped: [{ path: 'go.mod', reason: 'Used for dependency audit only' }],
+      notices: [],
+      isPartial: false,
+      auxiliaryFiles: new Map([['go.mod', goMod]]),
+    });
+
+    expect(report.summary.totalEdges).toBe(0);
+    expect(report.deadCodeCandidates).toEqual([]);
+  });
+
+  it('Go: flags unreferenced internal packages as dead while keeping tested or cross-imported packages alive', () => {
+    const goMod = `module github.com/acme/svc\n\ngo 1.22\n`;
+    const files: SourceFile[] = [
+      makeFile(
+        'cmd/app/main.go',
+        `package main\nimport "github.com/acme/svc/internal/used"\nfunc main() { used.Run() }\n`,
+        'go'
+      ),
+      makeFile('internal/used/run.go', `package used\nfunc Run() {}\n`, 'go'),
+      makeFile('internal/used/helpers.go', `package used\nfunc helper() {}\n`, 'go'),
+      makeFile('internal/tested/store.go', `package tested\nfunc Save() {}\n`, 'go'),
+      makeFile('internal/tested/store_test.go', `package tested_test\nfunc TestSave() {}\n`, 'go'),
+      makeFile('internal/deadpkg/a.go', `package deadpkg\nfunc ExportedA() {}\n`, 'go'),
+      makeFile('internal/deadpkg/b.go', `package deadpkg\nfunc helperB() {}\n`, 'go'),
+    ];
+
+    const report = buildAnalysisReport({
+      repo: makeRepo('svc', 'Go'),
+      files,
+      totalTreeFiles: 8,
+      skipped: [{ path: 'go.mod', reason: 'Used for dependency audit only' }],
+      notices: [],
+      isPartial: false,
+      auxiliaryFiles: new Map([['go.mod', goMod]]),
+    });
+
+    expect(report.deadCodeCandidates.map((d) => d.path).sort()).toEqual([
+      'internal/deadpkg/a.go',
+      'internal/deadpkg/b.go',
+    ]);
+  });
+
+  it('Java: protects public siblings and same-package references in live packages while still flagging unreachable code', () => {
+    const files: SourceFile[] = [
+      makeFile(
+        'src/main/java/com/acme/live/Main.java',
+        `package com.acme.live;
+public class Main {
+  public static void main(String[] args) {
+    new PackageHelper().assist();
+  }
+}
+`,
+        'java'
+      ),
+      makeFile(
+        'src/main/java/com/acme/live/PublicSibling.java',
+        `package com.acme.live;
+public class PublicSibling {
+  public String id() { return "ok"; }
+}
+`,
+        'java'
+      ),
+      makeFile(
+        'src/main/java/com/acme/live/PackageHelper.java',
+        `package com.acme.live;
+class PackageHelper {
+  void assist() {}
+}
+`,
+        'java'
+      ),
+      makeFile(
+        'src/main/java/com/acme/live/UnusedLocal.java',
+        `package com.acme.live;
+class UnusedLocal {
+  void noop() {}
+}
+`,
+        'java'
+      ),
+      makeFile(
+        'src/main/java/com/acme/dead/OrphanService.java',
+        `package com.acme.dead;
+public class OrphanService {
+  public void run() {}
+}
+`,
+        'java'
+      ),
+    ];
+
+    const report = buildAnalysisReport({
+      repo: makeRepo('java-pkg', 'Java'),
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [],
+      isPartial: false,
+    });
+
+    expect(report.deadCodeCandidates.map((d) => d.path).sort()).toEqual([
+      'src/main/java/com/acme/dead/OrphanService.java',
+      'src/main/java/com/acme/live/UnusedLocal.java',
+    ]);
+  });
+
+  it('Rust: preserves modules declared via mod from lib.rs/main.rs and flags unreachable module subtrees as dead', () => {
+    const cargoToml = `[package]\nname = "mod-demo"\nversion = "0.1.0"\n`;
+    const files: SourceFile[] = [
+      makeFile('src/lib.rs', `pub mod live_mod;\n`, 'rust'),
+      makeFile('src/live_mod/mod.rs', `pub mod child;\n`, 'rust'),
+      makeFile('src/live_mod/child.rs', `pub fn ok() -> bool { true }\n`, 'rust'),
+      makeFile('src/dead_mod.rs', `mod nested;\npub fn dead() { nested::inner(); }\n`, 'rust'),
+      makeFile('src/dead_mod/nested.rs', `pub fn inner() {}\n`, 'rust'),
+    ];
+
+    const report = buildAnalysisReport({
+      repo: makeRepo('mod-demo', 'Rust'),
+      files,
+      totalTreeFiles: 6,
+      skipped: [{ path: 'Cargo.toml', reason: 'Used for dependency audit only' }],
+      notices: [],
+      isPartial: false,
+      auxiliaryFiles: new Map([['Cargo.toml', cargoToml]]),
+    });
+
+    expect(report.entryPoints).toContain('src/lib.rs');
+    expect(report.deadCodeCandidates.map((d) => d.path).sort()).toEqual([
+      'src/dead_mod.rs',
+      'src/dead_mod/nested.rs',
+    ]);
+  });
+});
+

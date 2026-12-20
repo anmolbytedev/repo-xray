@@ -9,6 +9,7 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
  * so the GitHub Action runs instantly on any repository with zero npm install step.
  */
 export default defineConfig({
+  publicDir: false,
   resolve: {
     alias: {
       '@': path.resolve(rootDir, '.'),

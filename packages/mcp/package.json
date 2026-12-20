@@ -1,0 +1,44 @@
+{
+  "name": "repo-xray-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Repo X-Ray — dependency graph, circular imports, PR blast radius, file impact, and unused-export audits for public GitHub repositories.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/stdio.mjs",
+  "bin": {
+    "repo-xray-mcp": "./dist/stdio.mjs"
+  },
+  "exports": {
+    ".": "./dist/stdio.mjs",
+    "./worker": "./dist/worker.mjs"
+  },
+  "files": [
+    "dist/stdio.mjs",
+    "dist/worker.mjs",
+    "README.md",
+    "wrangler.toml"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "dependency-graph",
+    "blast-radius",
+    "static-analysis",
+    "github",
+    "claude-code",
+    "cursor"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anmolbytedev/repo-xray.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://repo-xray.pages.dev/",
+  "scripts": {
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy"
+  }
+}

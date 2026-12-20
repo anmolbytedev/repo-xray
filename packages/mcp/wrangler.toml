@@ -1,0 +1,12 @@
+name = "repo-xray-mcp"
+main = "dist/worker.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+# Optional: configure a read-only public GitHub token via:
+#   npx wrangler secret put GITHUB_TOKEN
+# Without a secret, public GitHub REST API limits (60 req/hr per Worker edge IP) apply,
+# mitigated by RepoReportCache in-isolate caching.

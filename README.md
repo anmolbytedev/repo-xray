@@ -159,6 +159,67 @@ node scripts/xray.mjs analyze --path . --repo owner/repo \
 
 ---
 
+## MCP Server (Claude Code, Cursor & Remote Cloudflare Worker)
+
+Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, npm package `repo-xray-mcp`). It reuses `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
+
+### Claude Code Setup (`.mcp.json` or `~/.claude.json`)
+
+```json
+{
+  "mcpServers": {
+    "repo-xray": {
+      "command": "npx",
+      "args": ["-y", "repo-xray-mcp"],
+      "env": {
+        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Cursor Setup (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "repo-xray": {
+      "command": "npx",
+      "args": ["-y", "repo-xray-mcp"],
+      "env": {
+        "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+> `GITHUB_TOKEN` is optional for public repositories (omit `"env"` if you don't need the 5,000 req/hr authenticated limit). To point Cursor or Claude Code at a hosted remote Worker instead, use `"url": "https://repo-xray-mcp.<your-subdomain>.workers.dev/mcp"`.
+
+### Available MCP Tools & Example Prompts
+
+| Tool | What It Returns | Example Prompt |
+| --- | --- | --- |
+| `analyze_repo(owner, repo, branch?)` | Health grade, file/edge summary, cycles, dead candidates, riskiest files, reading order | *"Analyze `pallets/flask` with Repo X-Ray and summarize its riskiest modules and reading order."* |
+| `pr_blast_radius(pr_url)` | Affected dependents ranked by risk & hop depth, deleted files at risk, cycles touched | *"Check the blast radius of `https://github.com/vercel/next.js/pull/12345` before I review it."* |
+| `file_impact(owner, repo, path, branch?)` | Transitive reverse-dependency impact for one file ranked by risk score | *"In `colinhacks/zod`, what breaks if I modify `src/types.ts`?"* |
+| `unused_audit(owner, repo, branch?, include_osv?)` | Knip-lite unused exports, unused/unlisted `package.json` deps, and OSV.dev advisory summary | *"Run an unused code and OSV audit on `anmolbytedev/repo-xray`."* |
+
+### Hosted Remote MCP (Cloudflare Workers Free Tier)
+
+`packages/mcp/src/worker.ts` implements a stateless Web Standard Streamable HTTP MCP server (`POST /mcp`, `GET /health`) with isolate caching:
+
+```bash
+npm run build:mcp
+cd packages/mcp
+npx wrangler deploy
+# Optional: increase GitHub API quota cleanly via Worker secret
+npx wrangler secret put GITHUB_TOKEN
+```
+
+---
+
 ## Tech Stack
 
 - **UI & Visualization:** React 19, TypeScript (strict mode), Tailwind CSS v4, Lucide icons, HTML5 Canvas 2D force-directed graph

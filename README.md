@@ -7,7 +7,7 @@
 
 **Live Demo:** [https://repo-xray.pages.dev/](https://repo-xray.pages.dev/)
 
-Repo X-Ray is a client-side static dependency graph, circular-import detector, and risk-hotspot analyzer for public GitHub repositories. Paste any GitHub URL or `owner/repo` slug to map internal module edges, flag Tarjan strongly connected components, surface unreferenced dead-code candidates, and generate an onboarding reading order directly in your browser.
+Repo X-Ray is a client-side static dependency graph, PR blast-radius, circular-import, and risk-hotspot analyzer for GitHub repositories and local folders/archives (TypeScript, JavaScript, Python, Go, Java, and Rust). Paste any GitHub repo or PR URL—or drop a private folder or `.zip`—to map internal module edges, flag Tarjan strongly connected components, surface unreferenced dead-code candidates, audit unused exports/advisories, and generate an onboarding reading order directly in your browser.
 
 ![Repo X-Ray interactive dependency graph and summary workspace](docs/assets/hero.png)
 
@@ -161,7 +161,7 @@ node scripts/xray.mjs analyze --path . --repo owner/repo \
 
 ## MCP Server (Claude Code & Cursor)
 
-Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — install and run directly with `npx repo-xray-mcp`). Now supports **TypeScript, JavaScript, Python, Go, Java, and Rust**, reusing `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
+Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — install and run directly with `npx repo-xray-mcp`). Supports **TypeScript, JavaScript, Python, Go, Java, and Rust**, reusing `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
 
 ### Claude Code Setup (`.mcp.json` or `~/.claude.json`)
 
@@ -219,9 +219,10 @@ Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model 
 ## Testing & Verification
 
 ```bash
-npm run lint   # TypeScript strict check (tsc --noEmit)
-npm test       # Vitest unit, fetch-mock, and 9/22/60/200-node layout tests
-npm run build  # Production bundle build (code-split chunks)
+npm run lint      # TypeScript strict check (tsc --noEmit)
+npm test          # Vitest suite (analyzer, Go/Java/Rust, MCP, CLI/Action, layout & error tests)
+npm run build     # Production bundle build (code-split chunks)
+npm run build:mcp # Build standalone MCP stdio & Worker bundles (packages/mcp/dist)
 ```
 
 ---
@@ -242,9 +243,9 @@ npm run build  # Production bundle build (code-split chunks)
 
 ## Roadmap
 
-- Optional FastAPI companion service for full git history co-change analysis
-- Model Context Protocol (MCP) server exposing dependency graph and cycle queries to coding agents
-- [CodeProof](https://github.com/anmolbytedev) verification hooks for automated PR architectural checks
+- [x] **Model Context Protocol (MCP) server** — Shipped on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) (`npx repo-xray-mcp`)
+- [ ] Optional FastAPI companion service for full git history co-change analysis
+- [ ] [CodeProof](https://github.com/anmolbytedev) verification hooks for automated PR architectural checks
 
 ---
 

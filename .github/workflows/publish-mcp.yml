@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish-mcp:
@@ -30,8 +31,9 @@ jobs:
       - name: Build MCP package
         run: npm run build:mcp
 
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: npm install -g npm@latest
+
       - name: Publish repo-xray-mcp to npm
         working-directory: packages/mcp
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public

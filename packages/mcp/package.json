@@ -1,6 +1,6 @@
 {
   "name": "repo-xray-mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server for Repo X-Ray — dependency graph, circular imports, PR blast radius, file impact, and unused-export audits for public GitHub repositories.",
   "license": "MIT",
   "type": "module",

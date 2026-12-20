@@ -161,7 +161,7 @@ node scripts/xray.mjs analyze --path . --repo owner/repo \
 
 ## MCP Server (Claude Code, Cursor & Remote Cloudflare Worker)
 
-Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, npm package `repo-xray-mcp`). It reuses `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
+Give AI coding assistants direct access to Repo X-Ray's analyzer via the [Model Context Protocol](./packages/mcp/README.md) (`packages/mcp`, published on npm as [`repo-xray-mcp`](https://www.npmjs.com/package/repo-xray-mcp) — run directly with `npx repo-xray-mcp`). It reuses `src/analyzer` directly with in-memory `owner/repo@branch` caching, strict input validation, zero code execution, and optional `GITHUB_TOKEN` support.
 
 ### Claude Code Setup (`.mcp.json` or `~/.claude.json`)
 

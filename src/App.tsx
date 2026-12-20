@@ -16,6 +16,7 @@ import {
   saveHistoryEntry,
   type HistoryEntry,
 } from './lib/storage';
+import { FRIENDLY_FOLDER_PICKER_ERROR, toFriendlyLocalError } from './lib/localErrors';
 import { applyTheme, loadStoredTheme, type ThemeMode } from './lib/theme';
 
 const ReportWorkspace = lazy(() =>
@@ -83,6 +84,7 @@ export default function App() {
   });
 
   const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const analysisGenRef = useRef(0);
@@ -189,6 +191,7 @@ export default function App() {
       }
 
       const gen = cancelActiveAnalysis();
+      setLocalError(null);
       setSelectedPath(null);
 
       let parsedInput;
@@ -329,6 +332,7 @@ export default function App() {
   const handleAnalyzeZipFile = useCallback(
     async (file: File) => {
       const gen = cancelActiveAnalysis();
+      setLocalError(null);
       setHasInputError(false);
       setSelectedPath(null);
       updateShareQueryParams({ repoParam: null, prParam: null });
@@ -348,45 +352,50 @@ export default function App() {
         setView({ status: 'ready', report, prBlast: null });
       } catch (err) {
         if (gen !== analysisGenRef.current) return;
-        const analyzerError =
-          err instanceof AnalyzerError
-            ? err
-            : new AnalyzerError(
-                'INVALID_URL',
-                err instanceof Error ? err.message : 'Unable to read zip archive.'
-              );
-        setView({ status: 'error', error: analyzerError, lastTarget: file.name });
+        const analyzerError = toFriendlyLocalError(err, 'zip');
+        setView({ status: 'error', error: analyzerError, lastTarget: null });
       }
     },
     [cancelActiveAnalysis]
   );
 
   const handlePickLocalFolder = useCallback(async () => {
-    let gen: number | null = null;
+    setLocalError(null);
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker?: (opts?: { mode?: string }) => Promise<{
+          kind: 'directory';
+          name: string;
+          values: () => AsyncIterable<never>;
+        }>;
+      }
+    ).showDirectoryPicker;
+
+    if (!picker) {
+      setLocalError(FRIENDLY_FOLDER_PICKER_ERROR);
+      return;
+    }
+
+    let handle: { kind: 'directory'; name: string; values: () => AsyncIterable<never> };
     try {
-      const picker = (
-        window as unknown as {
-          showDirectoryPicker?: (opts?: { mode?: string }) => Promise<{
-            kind: 'directory';
-            name: string;
-            values: () => AsyncIterable<never>;
-          }>;
-        }
-      ).showDirectoryPicker;
-      if (!picker) return;
+      handle = await picker({ mode: 'read' });
+    } catch {
+      setLocalError(FRIENDLY_FOLDER_PICKER_ERROR);
+      return;
+    }
 
-      const handle = await picker({ mode: 'read' });
-      gen = cancelActiveAnalysis();
-      setHasInputError(false);
-      setSelectedPath(null);
-      updateShareQueryParams({ repoParam: null, prParam: null });
-      setRepoInput(`local/${handle.name}`);
-      setView({
-        status: 'loading',
-        repoLabel: handle.name,
-        progress: { phase: 'files', message: `Reading local folder "${handle.name}"...` },
-      });
+    const gen = cancelActiveAnalysis();
+    setHasInputError(false);
+    setSelectedPath(null);
+    updateShareQueryParams({ repoParam: null, prParam: null });
+    setRepoInput(`local/${handle.name}`);
+    setView({
+      status: 'loading',
+      repoLabel: handle.name,
+      progress: { phase: 'files', message: `Reading local folder "${handle.name}"...` },
+    });
 
+    try {
       const { collectEntriesFromDirectoryHandle, analyzeLocalEntries } = await import(
         './analyzer/local'
       );
@@ -397,24 +406,16 @@ export default function App() {
       if (gen !== analysisGenRef.current) return;
       setView({ status: 'ready', report, prBlast: null });
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
-      }
-      if (gen !== null && gen !== analysisGenRef.current) return;
-      const analyzerError =
-        err instanceof AnalyzerError
-          ? err
-          : new AnalyzerError(
-              'NO_SUPPORTED_FILES',
-              err instanceof Error ? err.message : 'Could not read local folder.'
-            );
-      setView({ status: 'error', error: analyzerError, lastTarget: 'local folder' });
+      if (gen !== analysisGenRef.current) return;
+      const analyzerError = toFriendlyLocalError(err, 'folder-read');
+      setView({ status: 'error', error: analyzerError, lastTarget: null });
     }
   }, [cancelActiveAnalysis]);
 
   const handleSelectFolderFiles = useCallback(
     async (files: FileList) => {
       const gen = cancelActiveAnalysis();
+      setLocalError(null);
       setHasInputError(false);
       setSelectedPath(null);
       updateShareQueryParams({ repoParam: null, prParam: null });
@@ -434,14 +435,8 @@ export default function App() {
         setView({ status: 'ready', report, prBlast: null });
       } catch (err) {
         if (gen !== analysisGenRef.current) return;
-        const analyzerError =
-          err instanceof AnalyzerError
-            ? err
-            : new AnalyzerError(
-                'NO_SUPPORTED_FILES',
-                err instanceof Error ? err.message : 'Could not read selected folder.'
-              );
-        setView({ status: 'error', error: analyzerError, lastTarget: 'local folder' });
+        const analyzerError = toFriendlyLocalError(err, 'folder-read');
+        setView({ status: 'error', error: analyzerError, lastTarget: null });
       }
     },
     [cancelActiveAnalysis]
@@ -467,6 +462,7 @@ export default function App() {
 
       if (entry && entry.isDirectory) {
         const gen = cancelActiveAnalysis();
+        setLocalError(null);
         setHasInputError(false);
         setSelectedPath(null);
         updateShareQueryParams({ repoParam: null, prParam: null });
@@ -488,14 +484,8 @@ export default function App() {
           setView({ status: 'ready', report, prBlast: null });
         } catch (err) {
           if (gen !== analysisGenRef.current) return;
-          const analyzerError =
-            err instanceof AnalyzerError
-              ? err
-              : new AnalyzerError(
-                  'NO_SUPPORTED_FILES',
-                  err instanceof Error ? err.message : 'Could not read dropped folder.'
-                );
-          setView({ status: 'error', error: analyzerError, lastTarget: entry.name });
+          const analyzerError = toFriendlyLocalError(err, 'folder-read');
+          setView({ status: 'error', error: analyzerError, lastTarget: null });
         }
         return;
       }
@@ -559,6 +549,7 @@ export default function App() {
 
   const handleResetHome = () => {
     cancelActiveAnalysis();
+    setLocalError(null);
     setHasInputError(false);
     setSelectedPath(null);
     setView({ status: 'idle' });
@@ -675,6 +666,7 @@ export default function App() {
             onSelectFolderFiles={(files) => void handleSelectFolderFiles(files)}
             onSelectZipFile={(file) => void handleAnalyzeZipFile(file)}
             onDropLocalItems={(dt) => void handleDropLocalItems(dt)}
+            localError={localError}
           />
         )}
 

@@ -9,6 +9,9 @@ import { checkOsvVulnerabilities, type OsvAuditResult } from '../../../src/analy
 import { analyzeGitHubPr } from '../../../src/analyzer/pr';
 import { AnalyzerError, type AnalysisReport } from '../../../src/analyzer/types';
 import { formatRepoSlug, parseGitHubPrUrl, parseGitHubRepoUrl } from '../../../src/analyzer/url';
+import mcpPackageJson from '../package.json';
+
+export const MCP_SERVER_VERSION: string = mcpPackageJson.version;
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_CACHE_ENTRIES = 50;
@@ -490,7 +493,7 @@ export function createRepoXrayToolHandlers(
 export function createRepoXrayMcpServer(options: RepoXrayMcpOptions = {}): McpServer {
   const server = new McpServer({
     name: 'repo-xray-mcp',
-    version: '1.0.0',
+    version: MCP_SERVER_VERSION,
   });
 
   const handlers = createRepoXrayToolHandlers(options);

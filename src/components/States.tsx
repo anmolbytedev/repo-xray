@@ -30,6 +30,7 @@ interface EmptyStateProps {
   onSelectFolderFiles: (files: FileList) => void;
   onSelectZipFile: (file: File) => void;
   onDropLocalItems: (dataTransfer: DataTransfer) => void;
+  localError?: string | null;
 }
 
 const EXAMPLE_REPOS = [
@@ -51,6 +52,7 @@ export function EmptyState({
   onSelectFolderFiles,
   onSelectZipFile,
   onDropLocalItems,
+  localError,
 }: EmptyStateProps) {
   const [dragActive, setDragActive] = useState(false);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,14 +153,14 @@ export function EmptyState({
             </div>
           </form>
 
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--muted)]">
+          <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
             <span>Public examples:</span>
             {EXAMPLE_REPOS.map((ex) => (
               <button
                 key={ex.slug}
                 type="button"
                 onClick={() => onSelectRepo(ex.slug, false)}
-                className="inline-flex min-h-[40px] items-center gap-1 font-mono text-[12px] text-[var(--text)] underline decoration-[var(--border-strong)] underline-offset-4 transition-colors duration-150 hover:text-[var(--accent)] hover:decoration-[var(--accent)] sm:min-h-[32px]"
+                className="inline-flex min-h-[34px] items-center gap-1 font-mono text-[12px] text-[var(--text)] underline decoration-[var(--border-strong)] underline-offset-4 transition-colors duration-150 hover:text-[var(--accent)] hover:decoration-[var(--accent)] sm:min-h-[32px]"
               >
                 <span>{ex.slug}</span>
                 <span className="font-sans text-[var(--muted)]">({ex.lang})</span>
@@ -258,6 +260,19 @@ export function EmptyState({
                 e.target.value = '';
               }}
             />
+
+            {localError && (
+              <div
+                role="alert"
+                className="flex w-full basis-full items-start gap-2 rounded-md border border-[var(--risk-high)]/50 bg-[var(--bg)] px-3 py-2 text-xs text-[var(--text)]"
+              >
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--risk-high)]"
+                  aria-hidden="true"
+                />
+                <span>{localError}</span>
+              </div>
+            )}
           </div>
 
           {history.length > 0 && (
@@ -525,7 +540,7 @@ export function ErrorState({
             <p className="mt-3 text-[13px] leading-relaxed text-[var(--text)]">{error.message}</p>
 
             <div className="mt-5 flex flex-wrap items-center gap-2.5">
-              {error.code !== 'INVALID_URL' && (
+              {error.code !== 'INVALID_URL' && Boolean(lastTarget) && (
                 <button
                   type="button"
                   onClick={onRetry}

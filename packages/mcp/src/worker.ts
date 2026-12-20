@@ -1,5 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { createRepoXrayMcpServer, RepoReportCache } from './tools';
+import { createRepoXrayMcpServer, MCP_SERVER_VERSION, RepoReportCache } from './tools';
 
 export interface Env {
   /** Optional Worker secret for higher public GitHub REST API rate limits; never exposed to callers. */
@@ -48,7 +48,7 @@ export async function handleMcpWorkerRequest(
       JSON.stringify({
         ok: true,
         service: 'repo-xray-mcp',
-        version: '1.0.0',
+        version: MCP_SERVER_VERSION,
         transport: 'streamable-http',
         cacheEntries: isolateCache.size,
       }),

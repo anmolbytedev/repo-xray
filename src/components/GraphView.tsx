@@ -1018,7 +1018,7 @@ export function GraphView({
           aria-label="Shortest dependency path finder"
           className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
         >
-          <span className="font-medium text-[var(--muted)]">Shortest path:</span>
+          <span className="w-full font-medium text-[var(--muted)] sm:w-auto">Shortest path:</span>
           <label htmlFor="path-from-select" className="sr-only">
             Start file
           </label>
@@ -1026,7 +1026,7 @@ export function GraphView({
             id="path-from-select"
             value={pathFrom ?? ''}
             onChange={(e) => onChangePathFrom(e.target.value || null)}
-            className="h-9 max-w-[220px] rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7"
+            className="h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7 sm:flex-initial sm:max-w-[220px]"
           >
             <option value="">From file…</option>
             {sortedAllPaths.map((p) => (
@@ -1056,7 +1056,7 @@ export function GraphView({
             id="path-to-select"
             value={pathTo ?? ''}
             onChange={(e) => onChangePathTo(e.target.value || null)}
-            className="h-9 max-w-[220px] rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7"
+            className="h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--panel)] px-2 font-mono text-xs text-[var(--text)] focus:border-[var(--accent)] sm:h-7 sm:flex-initial sm:max-w-[220px]"
           >
             <option value="">To file…</option>
             {sortedAllPaths.map((p) => (
@@ -1119,7 +1119,7 @@ export function GraphView({
         {listOpen && (
           <div
             aria-label="Keyboard-accessible file list"
-            className="shadow-float absolute inset-y-0 left-0 z-20 flex w-64 max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--panel)] sm:static sm:shadow-none sm:shrink-0"
+            className="shadow-float absolute inset-0 z-20 flex w-full flex-col border-r border-[var(--border)] bg-[var(--panel)] sm:static sm:w-64 sm:max-w-[85vw] sm:shadow-none sm:shrink-0"
           >
             <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2 text-xs text-[var(--muted)]">
               <span className="tabular-nums">

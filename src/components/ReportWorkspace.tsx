@@ -399,35 +399,26 @@ export function ReportWorkspace({
       {/* Report Header */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h1 className="font-mono text-[18px] font-semibold tracking-[-0.02em] text-[var(--text)] sm:text-[20px]">
               {report.repo.fullName}
             </h1>
-            <span className="inline-flex items-center gap-2 font-mono text-xs text-[var(--muted)]">
-              <span aria-hidden="true">·</span>
-              {report.repo.analyzedBranch}
+            <span className="font-mono text-xs text-[var(--muted)]">
+              @{report.repo.analyzedBranch}
             </span>
-            <span className="inline-flex items-center gap-2 font-mono text-xs text-[var(--text)]">
-              <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+            <span className="rounded border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 font-mono text-xs text-[var(--text)]">
               Grade {health.grade} ({health.score}/100)
             </span>
             {report.repo.isSample && (
-              <span className="inline-flex items-center gap-2 text-xs text-[var(--accent)]">
-                <span className="text-[var(--muted)]" aria-hidden="true">·</span>
-                embedded sample
-              </span>
+              <span className="text-xs text-[var(--accent)]">embedded sample</span>
             )}
             {isLocal && (
-              <span className="inline-flex items-center gap-2 text-xs text-[var(--accent)]">
-                <span className="text-[var(--muted)]" aria-hidden="true">·</span>
+              <span className="text-xs text-[var(--accent)]">
                 {report.repo.sourceKind === 'local-zip' ? 'local zip (offline)' : 'local folder (offline)'}
               </span>
             )}
             {report.isPartial && (
-              <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--risk-med)]">
-                <span className="text-[var(--muted)]" aria-hidden="true">·</span>
-                partial analysis
-              </span>
+              <span className="text-xs font-medium text-[var(--risk-med)]">partial analysis</span>
             )}
           </div>
 
@@ -622,7 +613,7 @@ export function ReportWorkspace({
       {/* Centerpiece: Graph + Right Inspector Panel */}
       <div
         id="graph"
-        className={`scroll-mt-14 grid grid-cols-1 gap-4 ${
+        className={`scroll-mt-28 sm:scroll-mt-14 grid grid-cols-1 gap-4 ${
           activeFile ? 'lg:grid-cols-[1fr_360px]' : ''
         }`}
       >
@@ -668,7 +659,7 @@ export function ReportWorkspace({
       <section
         id="report-tabs"
         aria-label="Detailed analysis workspace"
-        className="scroll-mt-14 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel)]"
+        className="scroll-mt-28 sm:scroll-mt-14 flex flex-col overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--panel)]"
       >
         <div
           role="tablist"

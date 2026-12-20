@@ -176,7 +176,7 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label="Session GitHub token settings"
-                className="shadow-float fixed inset-x-4 top-14 z-40 rounded-lg border border-[var(--border-strong)] bg-[var(--raised)] p-4 sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-80"
+                className="shadow-float fixed inset-x-4 top-28 z-40 rounded-lg border border-[var(--border-strong)] bg-[var(--raised)] p-4 sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-80"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>

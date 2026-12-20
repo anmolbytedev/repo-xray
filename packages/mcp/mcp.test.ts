@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import mcpPackageJson from './package.json';
 import {
   createRepoXrayMcpServer,
   createRepoXrayToolHandlers,
@@ -146,6 +147,8 @@ describe('Repo X-Ray MCP Server', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
+      expect(client.getServerVersion()?.version).toBe(mcpPackageJson.version);
+
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name).sort()).toEqual([
         'analyze_repo',
@@ -296,9 +299,15 @@ describe('Repo X-Ray MCP Server', () => {
   it('serves /health and MCP Streamable HTTP JSON-RPC requests in the Cloudflare Worker entry', async () => {
     const healthRes = await handleMcpWorkerRequest(new Request('https://mcp.example.dev/health'));
     expect(healthRes.status).toBe(200);
-    const healthBody = (await healthRes.json()) as { ok: boolean; service: string; transport: string };
+    const healthBody = (await healthRes.json()) as {
+      ok: boolean;
+      service: string;
+      version: string;
+      transport: string;
+    };
     expect(healthBody.ok).toBe(true);
     expect(healthBody.service).toBe('repo-xray-mcp');
+    expect(healthBody.version).toBe(mcpPackageJson.version);
     expect(healthBody.transport).toBe('streamable-http');
 
     const initReq = new Request('https://mcp.example.dev/mcp', {
@@ -322,9 +331,10 @@ describe('Repo X-Ray MCP Server', () => {
     const initRes = await handleMcpWorkerRequest(initReq);
     expect(initRes.status).toBe(200);
     const initJson = (await initRes.json()) as {
-      result?: { serverInfo?: { name?: string } };
+      result?: { serverInfo?: { name?: string; version?: string } };
     };
     expect(initJson.result?.serverInfo?.name).toBe('repo-xray-mcp');
+    expect(initJson.result?.serverInfo?.version).toBe(mcpPackageJson.version);
 
     const listReq = new Request('https://mcp.example.dev/mcp', {
       method: 'POST',

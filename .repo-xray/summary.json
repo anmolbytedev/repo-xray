@@ -11,7 +11,7 @@
   "lowRiskCount": 42,
   "analyzedFiles": 47,
   "totalEdges": 152,
-  "totalLoc": 15186,
+  "totalLoc": 15188,
   "summaryLine": "0 cycles · 2 dead · 0 high-risk",
   "cycles": []
 }

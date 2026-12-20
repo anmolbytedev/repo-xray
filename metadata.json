@@ -1,6 +1,0 @@
-{
-  "name": "Repo X-Ray",
-  "description": "Static dependency graph, risk heuristic, circular import, and dead-code candidate analyzer for public GitHub repositories.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
-}

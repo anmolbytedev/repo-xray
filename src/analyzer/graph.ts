@@ -6,9 +6,11 @@ import type {
   FileMetrics,
   FileRole,
   OnboardingStep,
+  ParsedImport,
   SourceFile,
+  SupportedLanguage,
 } from './types';
-import { parseSourceFile } from './parse';
+import { parseSourceFile, type RawParseResult } from './parse';
 
 const JS_TS_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
 const JS_TS_INDEX_FILES = JS_TS_EXTS.map((ext) => `/index${ext}`);
@@ -43,6 +45,12 @@ function stem(path: string): string {
   return idx === -1 ? base : base.slice(0, idx);
 }
 
+function joinPosix(dir: string, rel: string): string {
+  if (!dir) return normalizePosixPath(rel);
+  if (!rel) return normalizePosixPath(dir);
+  return normalizePosixPath(`${dir}/${rel}`);
+}
+
 const NODE_BUILTINS = new Set([
   'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console',
   'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain',
@@ -71,13 +79,252 @@ const PYTHON_STDLIB = new Set([
   'webbrowser', 'xml', 'zipfile', 'zlib', 'zoneinfo',
 ]);
 
+const RUST_STDLIB = new Set(['std', 'core', 'alloc', 'proc_macro', 'test']);
+
+export interface GoModuleInfo {
+  dir: string;
+  modulePath: string;
+}
+
+export interface CargoManifestInfo {
+  dir: string;
+  packageName: string | null;
+  packageNameNorm: string | null;
+  /** Map from normalized underscore crate name -> original Cargo.toml name */
+  declaredCrates: Map<string, string>;
+}
+
+export interface JavaClassIndex {
+  classToPaths: Map<string, string[]>;
+  pkgToPaths: Map<string, string[]>;
+}
+
+export interface BuildGraphOptions {
+  auxiliaryFiles?: Map<string, string>;
+}
+
+export function parseGoModules(auxiliaryFiles?: Map<string, string>): GoModuleInfo[] {
+  if (!auxiliaryFiles || auxiliaryFiles.size === 0) return [];
+  const modules: GoModuleInfo[] = [];
+
+  for (const [filePath, raw] of auxiliaryFiles.entries()) {
+    const cleanPath = normalizePosixPath(filePath);
+    if (basename(cleanPath).toLowerCase() !== 'go.mod') continue;
+    const stripped = raw.replace(/\/\/[^\n]*/g, '');
+    const m = stripped.match(/^[ \t]*module[ \t]+(?:"([^"\n]+)"|`([^`\n]+)`|([^\s]+))/m);
+    const modPath = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+    if (!modPath) continue;
+    modules.push({
+      dir: dirname(cleanPath),
+      modulePath: modPath.replace(/\/+$/, ''),
+    });
+  }
+
+  return modules.sort((a, b) => b.dir.length - a.dir.length || a.dir.localeCompare(b.dir));
+}
+
+export function parseCargoManifests(auxiliaryFiles?: Map<string, string>): CargoManifestInfo[] {
+  if (!auxiliaryFiles || auxiliaryFiles.size === 0) return [];
+  const manifests: CargoManifestInfo[] = [];
+
+  for (const [filePath, raw] of auxiliaryFiles.entries()) {
+    const cleanPath = normalizePosixPath(filePath);
+    if (basename(cleanPath).toLowerCase() !== 'cargo.toml') continue;
+
+    let section = '';
+    let packageName: string | null = null;
+    const declaredCrates = new Map<string, string>();
+    const depSectionRe =
+      /^(?:workspace\.)?(?:dev-dependencies|build-dependencies|dependencies)$|^target\.[^.]+\.(?:dev-dependencies|build-dependencies|dependencies)$/i;
+    const depSubtableRe =
+      /^(?:workspace\.)?(?:dev-dependencies|build-dependencies|dependencies)\.([A-Za-z0-9_-]+)$/i;
+
+    const lines = raw.split(/\r?\n/);
+    for (const rawLine of lines) {
+      // Strip `#` comments conservatively when outside double/single quotes
+      let line = '';
+      let inQuote: '"' | "'" | null = null;
+      for (let i = 0; i < rawLine.length; i += 1) {
+        const ch = rawLine[i]!;
+        if ((ch === '"' || ch === "'") && rawLine[i - 1] !== '\\') {
+          inQuote = inQuote === ch ? null : inQuote === null ? ch : inQuote;
+        } else if (ch === '#' && inQuote === null) {
+          break;
+        }
+        line += ch;
+      }
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
+      if (secMatch) {
+        section = (secMatch[1] ?? '').trim();
+        const subMatch = section.match(depSubtableRe);
+        if (subMatch?.[1]) {
+          const crateRaw = subMatch[1].trim();
+          declaredCrates.set(crateRaw.replace(/-/g, '_'), crateRaw);
+        }
+        continue;
+      }
+
+      if (section.toLowerCase() === 'package' && packageName === null) {
+        const nameMatch = trimmed.match(/^name\s*=\s*["']([^"']+)["']/);
+        if (nameMatch?.[1]) {
+          packageName = nameMatch[1].trim();
+        }
+        continue;
+      }
+
+      if (depSectionRe.test(section)) {
+        const kvMatch = trimmed.match(/^["']?([A-Za-z0-9_-]+)["']?\s*=/);
+        if (kvMatch?.[1]) {
+          const crateRaw = kvMatch[1].trim();
+          declaredCrates.set(crateRaw.replace(/-/g, '_'), crateRaw);
+        }
+      }
+    }
+
+    manifests.push({
+      dir: dirname(cleanPath),
+      packageName,
+      packageNameNorm: packageName ? packageName.replace(/-/g, '_') : null,
+      declaredCrates,
+    });
+  }
+
+  return manifests.sort((a, b) => b.dir.length - a.dir.length || a.dir.localeCompare(b.dir));
+}
+
+const JAVA_SOURCE_ROOT_RE = /^(?:.*\/)?(?:app\/)?src\/(?:main|test)\/java\/|^(?:.*\/)?src\/java\/|^(?:.*\/)?src\//i;
+
+function buildJavaIndex(
+  filePaths: Iterable<string>,
+  parsedMap?: Map<string, RawParseResult>
+): JavaClassIndex {
+  const classToPaths = new Map<string, string[]>();
+  const pkgToPaths = new Map<string, string[]>();
+
+  const addClass = (key: string, filePath: string) => {
+    if (!key) return;
+    const list = classToPaths.get(key);
+    if (list) {
+      if (!list.includes(filePath)) list.push(filePath);
+    } else {
+      classToPaths.set(key, [filePath]);
+    }
+  };
+
+  const addPkg = (pkg: string, filePath: string) => {
+    if (!pkg || isTestFile(filePath)) return;
+    const list = pkgToPaths.get(pkg);
+    if (list) {
+      if (!list.includes(filePath)) list.push(filePath);
+    } else {
+      pkgToPaths.set(pkg, [filePath]);
+    }
+  };
+
+  for (const filePath of filePaths) {
+    if (!filePath.toLowerCase().endsWith('.java')) continue;
+    const norm = normalizePosixPath(filePath);
+    const stripped = norm.replace(JAVA_SOURCE_ROOT_RE, '').replace(/\.java$/i, '');
+    const dotFromPath = stripped.replace(/\//g, '.');
+    if (dotFromPath) {
+      addClass(dotFromPath, norm);
+      const lastDot = dotFromPath.lastIndexOf('.');
+      if (lastDot > 0) {
+        addPkg(dotFromPath.slice(0, lastDot), norm);
+      }
+    }
+
+    const parsedPkg = parsedMap?.get(filePath)?.packageName;
+    if (parsedPkg) {
+      const qualified = `${parsedPkg}.${stem(norm)}`;
+      addClass(qualified, norm);
+      addPkg(parsedPkg, norm);
+    }
+  }
+
+  return { classToPaths, pkgToPaths };
+}
+
+function classifyGoExternal(specifier: string): { name: string; isBuiltin: boolean } {
+  const clean = specifier.trim();
+  const parts = clean.split('/').filter(Boolean);
+  const first = parts[0] ?? clean;
+  // Go stdlib import paths have no dot in the first path segment (plus pseudo-package "C")
+  if (!first.includes('.')) {
+    return { name: clean, isBuiltin: true };
+  }
+  if (
+    (first === 'github.com' ||
+      first === 'gitlab.com' ||
+      first === 'bitbucket.org' ||
+      (first === 'golang.org' && parts[1] === 'x')) &&
+    parts.length >= 3
+  ) {
+    return { name: parts.slice(0, 3).join('/'), isBuiltin: false };
+  }
+  if (parts.length >= 2) {
+    return { name: parts.slice(0, 2).join('/'), isBuiltin: false };
+  }
+  return { name: clean, isBuiltin: false };
+}
+
+function classifyJavaExternal(specifier: string): { name: string; isBuiltin: boolean } {
+  const clean = specifier.replace(/\*$/, '').replace(/\.$/, '').trim();
+  const parts = clean.split('.').filter(Boolean);
+  const root = parts[0] ?? '';
+  if (root === 'java' || root === 'javax' || root === 'sun' || root === 'jdk') {
+    const pkg = parts.slice(0, Math.min(2, parts.length)).join('.') || clean;
+    return { name: pkg, isBuiltin: true };
+  }
+  // Drop trailing capitalized class or UPPERCASE static constant segments so package grouping stays crisp
+  const pkgParts = [...parts];
+  while (pkgParts.length > 1 && /^[A-Z]/.test(pkgParts[pkgParts.length - 1] ?? '')) {
+    pkgParts.pop();
+  }
+  const pkg =
+    pkgParts.length >= 3 && /^(?:com|org|net|io|dev|edu|gov|de|uk|fr|nl)$/i.test(pkgParts[0] ?? '')
+      ? pkgParts.slice(0, 3).join('.')
+      : pkgParts.slice(0, Math.min(2, pkgParts.length)).join('.') || clean;
+  return { name: pkg, isBuiltin: false };
+}
+
+function classifyRustExternal(
+  specifier: string,
+  cargoManifests: CargoManifestInfo[]
+): { name: string; isBuiltin: boolean } {
+  const crateRoot = (specifier.split('::')[0] ?? specifier).replace(/^::/, '').trim();
+  if (RUST_STDLIB.has(crateRoot)) {
+    return { name: crateRoot, isBuiltin: true };
+  }
+  for (const manifest of cargoManifests) {
+    const original = manifest.declaredCrates.get(crateRoot);
+    if (original) {
+      return { name: original, isBuiltin: false };
+    }
+  }
+  return { name: crateRoot, isBuiltin: false };
+}
+
 function classifyExternalSpecifier(
   specifier: string,
-  isPython: boolean
+  language: SupportedLanguage,
+  cargoManifests: CargoManifestInfo[] = []
 ): { name: string; isBuiltin: boolean } {
-  if (isPython) {
+  if (language === 'python') {
     const root = specifier.split('.')[0] ?? specifier;
     return { name: root, isBuiltin: PYTHON_STDLIB.has(root) };
+  }
+  if (language === 'go') {
+    return classifyGoExternal(specifier);
+  }
+  if (language === 'java') {
+    return classifyJavaExternal(specifier);
+  }
+  if (language === 'rust') {
+    return classifyRustExternal(specifier, cargoManifests);
   }
 
   if (specifier.startsWith('node:')) {
@@ -96,17 +343,307 @@ function classifyExternalSpecifier(
   return { name: root, isBuiltin: false };
 }
 
+function findNearestGoModule(fromPath: string, goModules: GoModuleInfo[]): GoModuleInfo | null {
+  for (const mod of goModules) {
+    if (!mod.dir || fromPath.startsWith(`${mod.dir}/`)) {
+      return mod;
+    }
+  }
+  return goModules[0] ?? null;
+}
+
+function findNearestCargoManifest(
+  fromPath: string,
+  manifests: CargoManifestInfo[]
+): CargoManifestInfo | null {
+  for (const manifest of manifests) {
+    if (!manifest.dir || fromPath.startsWith(`${manifest.dir}/`)) {
+      return manifest;
+    }
+  }
+  return manifests[0] ?? null;
+}
+
+function resolveGoImportTargets(
+  fromPath: string,
+  specifier: string,
+  allFiles: Set<string>,
+  goModules: GoModuleInfo[]
+): { resolved: string[]; isExternal: boolean } {
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    const targetDir = normalizePosixPath(
+      dirname(fromPath) ? `${dirname(fromPath)}/${specifier}` : specifier
+    );
+    const matches = collectGoDirFiles(fromPath, targetDir, allFiles);
+    return { resolved: matches, isExternal: false };
+  }
+
+  const preferredMod = findNearestGoModule(fromPath, goModules);
+  const candidateMods = preferredMod
+    ? [preferredMod, ...goModules.filter((m) => m !== preferredMod)]
+    : goModules;
+
+  for (const mod of candidateMods) {
+    if (specifier === mod.modulePath || specifier.startsWith(`${mod.modulePath}/`)) {
+      const subPkg = specifier === mod.modulePath ? '' : specifier.slice(mod.modulePath.length + 1);
+      const targetDir = joinPosix(mod.dir, subPkg);
+      const matches = collectGoDirFiles(fromPath, targetDir, allFiles);
+      return { resolved: matches, isExternal: false };
+    }
+  }
+
+  return { resolved: [], isExternal: true };
+}
+
+function collectGoDirFiles(
+  fromPath: string,
+  targetDir: string,
+  allFiles: Set<string>
+): string[] {
+  const pkgName = basename(targetDir);
+  const matches: string[] = [];
+  for (const candidate of allFiles) {
+    if (candidate === fromPath) continue;
+    if (!candidate.toLowerCase().endsWith('.go')) continue;
+    if (isTestFile(candidate)) continue;
+    if (dirname(candidate) === targetDir) {
+      matches.push(candidate);
+    }
+  }
+  matches.sort((a, b) => {
+    const aPrimary = stem(a) === pkgName || stem(a) === 'main' ? 0 : 1;
+    const bPrimary = stem(b) === pkgName || stem(b) === 'main' ? 0 : 1;
+    return aPrimary - bPrimary || a.localeCompare(b);
+  });
+  return matches.slice(0, 12);
+}
+
+function resolveJavaImportTargets(
+  fromPath: string,
+  specifier: string,
+  allFiles: Set<string>,
+  javaIndex: JavaClassIndex
+): { resolved: string[]; isExternal: boolean } {
+  const clean = specifier.trim();
+  if (/^(?:java|javax|sun|jdk)\./.test(clean)) {
+    return { resolved: [], isExternal: true };
+  }
+
+  if (clean.endsWith('.*')) {
+    const pkg = clean.slice(0, -2);
+    const pkgFiles = (javaIndex.pkgToPaths.get(pkg) ?? []).filter((f) => f !== fromPath);
+    if (pkgFiles.length > 0) {
+      return { resolved: [...pkgFiles].sort().slice(0, 15), isExternal: false };
+    }
+    return { resolved: [], isExternal: true };
+  }
+
+  // Try exact class, then strip trailing static member / inner class segments
+  let candidate = clean;
+  while (candidate.includes('.')) {
+    const found = javaIndex.classToPaths.get(candidate);
+    if (found && found.length > 0) {
+      return {
+        resolved: found.filter((f) => f !== fromPath).slice(0, 5),
+        isExternal: false,
+      };
+    }
+    const lastDot = candidate.lastIndexOf('.');
+    candidate = candidate.slice(0, lastDot);
+  }
+
+  // Fallback path suffix match for default-package or non-standard folders
+  const slashed = clean.replace(/\./g, '/');
+  for (const file of allFiles) {
+    if (file === fromPath || !file.toLowerCase().endsWith('.java')) continue;
+    if (file === `${slashed}.java` || file.endsWith(`/${slashed}.java`)) {
+      return { resolved: [file], isExternal: false };
+    }
+  }
+
+  return { resolved: [], isExternal: true };
+}
+
+function matchRustModuleFile(baseRelPath: string, allFiles: Set<string>): string | null {
+  const clean = normalizePosixPath(baseRelPath);
+  if (clean) {
+    if (allFiles.has(`${clean}.rs`)) return `${clean}.rs`;
+    if (allFiles.has(`${clean}/mod.rs`)) return `${clean}/mod.rs`;
+  }
+  return null;
+}
+
+function getCrateSrcDir(manifestDir: string, allFiles: Set<string>): string {
+  const srcPrefix = manifestDir ? `${manifestDir}/src` : 'src';
+  for (const file of allFiles) {
+    if (file.startsWith(`${srcPrefix}/`)) return srcPrefix;
+  }
+  return manifestDir;
+}
+
+function resolveRustImportTargets(
+  fromPath: string,
+  specifier: string,
+  kind: ParsedImport['kind'],
+  allFiles: Set<string>,
+  cargoManifests: CargoManifestInfo[]
+): { resolved: string[]; isExternal: boolean } {
+  const clean = specifier.replace(/::\*$/, '').replace(/^::/, '').trim();
+  if (!clean) return { resolved: [], isExternal: false };
+
+  const fromDir = dirname(fromPath);
+  const fromStem = stem(fromPath).toLowerCase();
+  const isDirRoot = fromStem === 'main' || fromStem === 'lib' || fromStem === 'mod';
+
+  if (kind === 'rust-mod') {
+    const baseSubdir = isDirRoot ? fromDir : joinPosix(fromDir, stem(fromPath));
+    const direct = matchRustModuleFile(joinPosix(baseSubdir, clean), allFiles);
+    if (direct) return { resolved: [direct], isExternal: false };
+    if (!isDirRoot) {
+      const sibling = matchRustModuleFile(joinPosix(fromDir, clean), allFiles);
+      if (sibling) return { resolved: [sibling], isExternal: false };
+    }
+    return { resolved: [], isExternal: false };
+  }
+
+  const segs = clean.split('::').filter(Boolean);
+  if (segs.length === 0) return { resolved: [], isExternal: false };
+
+  const nearestCargo = findNearestCargoManifest(fromPath, cargoManifests);
+  const crateBaseDir = nearestCargo
+    ? getCrateSrcDir(nearestCargo.dir, allFiles)
+    : Array.from(allFiles).some((f) => f.startsWith('src/'))
+      ? 'src'
+      : '';
+
+  const first = segs[0]!;
+
+  // crate::... or explicit self-crate package name (use my_crate::...)
+  if (first === 'crate' || (nearestCargo?.packageNameNorm && first === nearestCargo.packageNameNorm)) {
+    const subSegs = segs.slice(1);
+    for (let len = subSegs.length; len >= 1; len -= 1) {
+      const modRel = subSegs.slice(0, len).join('/');
+      const matched = matchRustModuleFile(joinPosix(crateBaseDir, modRel), allFiles);
+      if (matched && matched !== fromPath) {
+        return { resolved: [matched], isExternal: false };
+      }
+    }
+    if (subSegs.length === 0) {
+      for (const rootFile of ['lib.rs', 'main.rs']) {
+        const candidate = joinPosix(crateBaseDir, rootFile);
+        if (allFiles.has(candidate) && candidate !== fromPath) {
+          return { resolved: [candidate], isExternal: false };
+        }
+      }
+    }
+    return { resolved: [], isExternal: false };
+  }
+
+  // self::...
+  if (first === 'self') {
+    const subSegs = segs.slice(1);
+    const selfBase = isDirRoot ? fromDir : joinPosix(fromDir, stem(fromPath));
+    for (let len = subSegs.length; len >= 1; len -= 1) {
+      const modRel = subSegs.slice(0, len).join('/');
+      const matched = matchRustModuleFile(joinPosix(selfBase, modRel), allFiles);
+      if (matched && matched !== fromPath) {
+        return { resolved: [matched], isExternal: false };
+      }
+    }
+    return { resolved: [], isExternal: false };
+  }
+
+  // super::...
+  if (first === 'super') {
+    let superCount = 0;
+    while (superCount < segs.length && segs[superCount] === 'super') {
+      superCount += 1;
+    }
+    let parentDir = fromDir;
+    const stepsUp = isDirRoot ? superCount : Math.max(0, superCount - 1);
+    for (let s = 0; s < stepsUp; s += 1) {
+      parentDir = dirname(parentDir);
+    }
+    const subSegs = segs.slice(superCount);
+    for (let len = subSegs.length; len >= 1; len -= 1) {
+      const modRel = subSegs.slice(0, len).join('/');
+      const matched = matchRustModuleFile(joinPosix(parentDir, modRel), allFiles);
+      if (matched && matched !== fromPath) {
+        return { resolved: [matched], isExternal: false };
+      }
+    }
+    // `use super::Symbol` referencing the parent module file itself (`orders.rs` or `orders/mod.rs`)
+    const parentFile = matchRustModuleFile(parentDir, allFiles);
+    if (parentFile && parentFile !== fromPath) {
+      return { resolved: [parentFile], isExternal: false };
+    }
+    return { resolved: [], isExternal: false };
+  }
+
+  // Standard library
+  if (RUST_STDLIB.has(first)) {
+    return { resolved: [], isExternal: true };
+  }
+
+  // Workspace sibling crate package?
+  for (const manifest of cargoManifests) {
+    if (manifest !== nearestCargo && manifest.packageNameNorm === first) {
+      const sibSrc = getCrateSrcDir(manifest.dir, allFiles);
+      for (const rootFile of ['lib.rs', 'main.rs']) {
+        const candidate = joinPosix(sibSrc, rootFile);
+        if (allFiles.has(candidate) && candidate !== fromPath) {
+          return { resolved: [candidate], isExternal: false };
+        }
+      }
+    }
+  }
+
+  // Declared dependency in Cargo.toml -> definitely third-party crate
+  if (nearestCargo?.declaredCrates.has(first)) {
+    return { resolved: [], isExternal: true };
+  }
+
+  // Fallback check if bare local module matches sibling or crate root
+  const localSibling = matchRustModuleFile(joinPosix(fromDir, first), allFiles);
+  if (localSibling && localSibling !== fromPath) {
+    return { resolved: [localSibling], isExternal: false };
+  }
+  const crateLocal = matchRustModuleFile(joinPosix(crateBaseDir, first), allFiles);
+  if (crateLocal && crateLocal !== fromPath) {
+    return { resolved: [crateLocal], isExternal: false };
+  }
+
+  return { resolved: [], isExternal: true };
+}
+
 export function resolveImportSpecifier(
   fromPath: string,
   specifier: string,
   allFiles: Set<string>,
-  language: 'javascript' | 'typescript' | 'python'
+  language: SupportedLanguage,
+  options?: { auxiliaryFiles?: Map<string, string>; kind?: ParsedImport['kind'] }
 ): { resolved: string | null; isExternal: boolean } {
   const cleanSpec = specifier.split('?')[0]?.split('#')[0]?.trim() ?? '';
   if (!cleanSpec) return { resolved: null, isExternal: false };
 
   if (language === 'python') {
     return resolvePythonImport(fromPath, cleanSpec, allFiles);
+  }
+  if (language === 'go') {
+    const goModules = parseGoModules(options?.auxiliaryFiles);
+    const res = resolveGoImportTargets(fromPath, cleanSpec, allFiles, goModules);
+    return { resolved: res.resolved[0] ?? null, isExternal: res.isExternal };
+  }
+  if (language === 'java') {
+    const javaIdx = buildJavaIndex(allFiles);
+    const res = resolveJavaImportTargets(fromPath, cleanSpec, allFiles, javaIdx);
+    return { resolved: res.resolved[0] ?? null, isExternal: res.isExternal };
+  }
+  if (language === 'rust') {
+    const cargoManifests = parseCargoManifests(options?.auxiliaryFiles);
+    const kind = options?.kind ?? (cleanSpec.includes('::') ? 'rust-use' : 'rust-mod');
+    const res = resolveRustImportTargets(fromPath, cleanSpec, kind, allFiles, cargoManifests);
+    return { resolved: res.resolved[0] ?? null, isExternal: res.isExternal };
   }
 
   // Handle "@/..." -> "src/..." alias
@@ -314,12 +851,14 @@ export function findCyclesTarjan(
 
 export function isTestFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
+  const base = basename(filePath);
   return (
     /(?:^|\/)(?:__tests__|tests?|spec|e2e|cypress|playwright)\//.test(lower) ||
     /\.(?:test|spec)\.[a-z]+$/.test(lower) ||
     /(?:^|\/)test_[^/]+\.py$/.test(lower) ||
-    /_test\.py$/.test(lower) ||
-    /(?:^|\/)conftest\.py$/.test(lower)
+    /_test\.(?:py|go|rs)$/.test(lower) ||
+    /(?:^|\/)conftest\.py$/.test(lower) ||
+    /(?:Test|Tests|IT)\.java$/.test(base)
   );
 }
 
@@ -330,6 +869,7 @@ export function isConfigFile(filePath: string): boolean {
       base
     ) ||
     /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) ||
+    base === 'build.rs' ||
     /^\.[a-z]+rc\.[a-z]+$/.test(base) ||
     base === 'vite-env.d.ts'
   );
@@ -339,10 +879,15 @@ export function isDeclarationFile(filePath: string): boolean {
   return /\.d\.[cm]?ts$/i.test(filePath);
 }
 
-export function isNamedEntryPoint(filePath: string): boolean {
+export function isNamedEntryPoint(filePath: string, hasEntrySignature = false): boolean {
   const base = basename(filePath).toLowerCase();
   const s = stem(filePath).toLowerCase();
   if (isTestFile(filePath) || isConfigFile(filePath)) return false;
+  if (hasEntrySignature) return true;
+
+  if (base === 'lib.rs' || /(?:^|\/)src\/bin\/[^/]+\.rs$/i.test(filePath)) {
+    return true;
+  }
 
   const entryStems = new Set([
     'main',
@@ -373,9 +918,9 @@ export function isBarrelFile(node: {
 }): boolean {
   const base = basename(node.path).toLowerCase();
   if (base === '__init__.py') return true;
-  const isIndex = /^index\.[a-z]+$/.test(base);
+  const isIndexOrMod = /^index\.[a-z]+$/.test(base) || base === 'mod.rs';
   const reExportCount = node.imports.filter((i) => i.kind === 're-export').length;
-  if (isIndex && reExportCount > 0 && node.functions === 0 && node.classes === 0) {
+  if (isIndexOrMod && reExportCount > 0 && node.functions === 0 && node.classes === 0) {
     return true;
   }
   if (reExportCount >= 2 && node.loc <= 40 && node.functions === 0 && node.classes === 0) {
@@ -384,7 +929,10 @@ export function isBarrelFile(node: {
   return false;
 }
 
-export function buildDependencyGraph(files: SourceFile[]): {
+export function buildDependencyGraph(
+  files: SourceFile[],
+  options: BuildGraphOptions = {}
+): {
   graph: DependencyGraph;
   cycles: CycleGroup[];
   entryPoints: string[];
@@ -392,7 +940,18 @@ export function buildDependencyGraph(files: SourceFile[]): {
   onboardingOrder: OnboardingStep[];
 } {
   const allFileSet = new Set(files.map((f) => f.path));
+  const goModules = parseGoModules(options.auxiliaryFiles);
+  const cargoManifests = parseCargoManifests(options.auxiliaryFiles);
+
+  // Pre-parse all files so Java package declarations can index non-standard layouts before resolving imports
+  const parsedByPath = new Map<string, RawParseResult>();
+  for (const file of files) {
+    parsedByPath.set(file.path, parseSourceFile(file.path, file.content, file.language));
+  }
+  const javaIndex = buildJavaIndex(allFileSet, parsedByPath);
+
   const nodeMap = new Map<string, FileMetrics>();
+  const entrySignatureByPath = new Map<string, boolean>();
   const adjacency = new Map<string, string[]>();
   const reverseAdj = new Map<string, string[]>();
   const edges: DependencyEdge[] = [];
@@ -401,32 +960,54 @@ export function buildDependencyGraph(files: SourceFile[]): {
   const builtinCounts = new Map<string, number>();
 
   for (const file of files) {
-    const parsed = parseSourceFile(file.path, file.content, file.language);
+    const parsed = parsedByPath.get(file.path)!;
     const resolvedImports: string[] = [];
     const externalImports: string[] = [];
     const unresolvedImports: string[] = [];
     const resolvedSet = new Set<string>();
 
     for (const imp of parsed.imports) {
-      const { resolved, isExternal } = resolveImportSpecifier(
-        file.path,
-        imp.specifier,
-        allFileSet,
-        file.language
-      );
+      let resolvedList: string[] = [];
+      let isExternal = false;
 
-      if (resolved) {
-        if (!resolvedSet.has(resolved)) {
-          resolvedSet.add(resolved);
-          resolvedImports.push(resolved);
-        }
-        const edgeKey = `${file.path}->${resolved}`;
-        if (!edgeKeys.has(edgeKey)) {
-          edgeKeys.add(edgeKey);
-          edges.push({ source: file.path, target: resolved, kind: imp.kind });
+      if (file.language === 'go') {
+        const res = resolveGoImportTargets(file.path, imp.specifier, allFileSet, goModules);
+        resolvedList = res.resolved;
+        isExternal = res.isExternal;
+      } else if (file.language === 'java') {
+        const res = resolveJavaImportTargets(file.path, imp.specifier, allFileSet, javaIndex);
+        resolvedList = res.resolved;
+        isExternal = res.isExternal;
+      } else if (file.language === 'rust') {
+        const res = resolveRustImportTargets(
+          file.path,
+          imp.specifier,
+          imp.kind,
+          allFileSet,
+          cargoManifests
+        );
+        resolvedList = res.resolved;
+        isExternal = res.isExternal;
+      } else {
+        const res = resolveImportSpecifier(file.path, imp.specifier, allFileSet, file.language);
+        if (res.resolved) resolvedList = [res.resolved];
+        isExternal = res.isExternal;
+      }
+
+      if (resolvedList.length > 0) {
+        for (const resolved of resolvedList) {
+          if (!resolvedSet.has(resolved)) {
+            resolvedSet.add(resolved);
+            resolvedImports.push(resolved);
+          }
+          const edgeKey = `${file.path}->${resolved}`;
+          if (!edgeKeys.has(edgeKey)) {
+            edgeKeys.add(edgeKey);
+            edges.push({ source: file.path, target: resolved, kind: imp.kind });
+          }
         }
       } else if (isExternal) {
-        const classified = classifyExternalSpecifier(imp.specifier, file.language === 'python');
+        const classified = classifyExternalSpecifier(imp.specifier, file.language, cargoManifests);
         externalImports.push(classified.isBuiltin ? classified.name : imp.specifier);
         if (classified.isBuiltin) {
           builtinCounts.set(classified.name, (builtinCounts.get(classified.name) ?? 0) + 1);
@@ -459,6 +1040,7 @@ export function buildDependencyGraph(files: SourceFile[]): {
     };
 
     nodeMap.set(file.path, metrics);
+    entrySignatureByPath.set(file.path, Boolean(parsed.hasEntrySignature));
     adjacency.set(file.path, resolvedImports);
     reverseAdj.set(file.path, []);
   }
@@ -506,7 +1088,8 @@ export function buildDependencyGraph(files: SourceFile[]): {
     const config = isConfigFile(id);
     const decl = isDeclarationFile(id);
     const barrel = isBarrelFile(node);
-    const namedEntry = isNamedEntryPoint(id) && nonTestInDegree === 0;
+    const namedEntry =
+      isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDegree === 0;
     const largeRootUnimported =
       node.inDegree === 0 && !test && !config && !decl && !barrel && node.loc >= largeEntryThreshold;
 

@@ -2,7 +2,7 @@ import { unzipSync } from 'fflate';
 import { shouldSkipPath } from './fetch';
 import { detectLanguage } from './parse';
 import { buildAnalysisReport } from './report';
-import { isAuxiliaryAuditFile } from './sourceStore';
+import { auxiliaryAuditPriority, isAuxiliaryAuditFile } from './sourceStore';
 import {
   AnalyzerError,
   MAX_ANALYZED_FILES,
@@ -54,19 +54,32 @@ function filePriorityScore(path: string): number {
   const depth = path.split('/').length - 1;
   let score = 0;
 
-  if (lower.startsWith('src/') || lower.startsWith('app/') || lower.startsWith('lib/')) {
+  if (
+    lower.startsWith('src/') ||
+    lower.startsWith('app/') ||
+    lower.startsWith('lib/') ||
+    lower.startsWith('cmd/') ||
+    lower.startsWith('internal/') ||
+    lower.startsWith('pkg/')
+  ) {
     score += 40;
-  } else if (lower.startsWith('packages/')) {
+  } else if (
+    lower.startsWith('packages/') ||
+    lower.startsWith('crates/') ||
+    lower.startsWith('services/')
+  ) {
     score += 25;
   }
 
-  if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage)\.[a-z]+$/.test(lower)) {
+  if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage|lib|application)\.[a-z]+$/.test(lower)) {
     score += 35;
   }
 
   if (
     /(?:^|\/)(?:__tests__|tests?|spec|examples?|docs?|scripts?)\//.test(lower) ||
-    /\.(?:test|spec)\.[a-z]+$/.test(lower)
+    /\.(?:test|spec)\.[a-z]+$/.test(lower) ||
+    /_test\.(?:py|go|rs)$/.test(lower) ||
+    /(?:Test|Tests|IT)\.java$/.test(path)
   ) {
     score -= 30;
   }
@@ -152,7 +165,7 @@ export async function analyzeLocalEntries(
 
   const skipped: SkippedFileNote[] = [...normalizedPreSkipped];
   const candidates: Array<{ entry: LocalFileEntry; language: SupportedLanguage }> = [];
-  const auxiliaryEntries: LocalFileEntry[] = [];
+  const rawAuxiliaryEntries: LocalFileEntry[] = [];
   let packageJsonEntry: LocalFileEntry | null = null;
 
   for (const entry of entries) {
@@ -178,16 +191,12 @@ export async function analyzeLocalEntries(
     const language = detectLanguage(entry.path);
     if (!language) {
       if (isAuxiliaryAuditFile(entry.path)) {
-        if (entry.sizeBytes <= MAX_FILE_SIZE_BYTES && auxiliaryEntries.length < 40) {
-          auxiliaryEntries.push(entry);
-          skipped.push({ path: entry.path, reason: 'Used for dependency audit only' });
+        if (entry.sizeBytes <= MAX_FILE_SIZE_BYTES) {
+          rawAuxiliaryEntries.push(entry);
         } else {
           skipped.push({
             path: entry.path,
-            reason:
-              entry.sizeBytes > MAX_FILE_SIZE_BYTES
-                ? `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)`
-                : 'Auxiliary audit file cap reached',
+            reason: `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)`,
           });
         }
         continue;
@@ -207,10 +216,24 @@ export async function analyzeLocalEntries(
     candidates.push({ entry, language });
   }
 
+  rawAuxiliaryEntries.sort(
+    (a, b) =>
+      auxiliaryAuditPriority(a.path) - auxiliaryAuditPriority(b.path) ||
+      a.path.split('/').length - b.path.split('/').length ||
+      a.path.localeCompare(b.path)
+  );
+  const auxiliaryEntries = rawAuxiliaryEntries.slice(0, 40);
+  for (const aux of auxiliaryEntries) {
+    skipped.push({ path: aux.path, reason: 'Used for dependency audit only' });
+  }
+  for (const overflowAux of rawAuxiliaryEntries.slice(40)) {
+    skipped.push({ path: overflowAux.path, reason: 'Auxiliary audit file cap reached' });
+  }
+
   if (candidates.length === 0) {
     throw new AnalyzerError(
       'NO_SUPPORTED_FILES',
-      `No supported JS/TS (.js, .jsx, .ts, .tsx, .mjs) or Python (.py) source files under 200 KB were found in "${displayName}".`
+      `No supported source files (.ts, .tsx, .js, .jsx, .mjs, .py, .go, .java, .rs) under 200 KB were found in "${displayName}".`
     );
   }
 

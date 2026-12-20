@@ -5,10 +5,17 @@ const reportPackageJsonStore = new WeakMap<AnalysisReport, string>();
 const reportAuxiliaryFilesStore = new WeakMap<AnalysisReport, Map<string, string>>();
 
 const AUXILIARY_AUDIT_FILE_RE =
-  /(?:^|\/)(?:(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$|\.(?:css|scss|sass|less)$/i;
+  /(?:^|\/)(?:go\.mod|cargo\.toml|(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$|\.(?:css|scss|sass|less)$/i;
 
 export function isAuxiliaryAuditFile(filePath: string): boolean {
   return AUXILIARY_AUDIT_FILE_RE.test(filePath.replace(/\\/g, '/'));
+}
+
+export function auxiliaryAuditPriority(filePath: string): number {
+  const norm = filePath.replace(/\\/g, '/').toLowerCase();
+  if (/(?:^|\/)(?:go\.mod|cargo\.toml)$/.test(norm)) return 0;
+  if (/\.(?:css|scss|sass|less)$/.test(norm)) return 2;
+  return 1;
 }
 
 export function registerReportSources(report: AnalysisReport, files: SourceFile[]): void {

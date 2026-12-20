@@ -282,7 +282,7 @@ export function InsightsSection({ report }: InsightsSectionProps) {
             {report.summary.analyzedFiles} analyzed
           </span>
         </div>
-        <dl className="mt-3 grid grid-cols-3 gap-px overflow-hidden rounded-md border border-[var(--border)] bg-[var(--border)]">
+        <dl className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-md border border-[var(--border)] bg-[var(--border)] sm:grid-cols-3 lg:grid-cols-6">
           <div className="bg-[var(--bg)] px-3 py-2.5">
             <dt className="text-xs text-[var(--muted)]">TypeScript</dt>
             <dd className="mt-0.5 font-mono text-sm font-semibold text-[var(--text)] tabular-nums">
@@ -299,6 +299,24 @@ export function InsightsSection({ report }: InsightsSectionProps) {
             <dt className="text-xs text-[var(--muted)]">Python</dt>
             <dd className="mt-0.5 font-mono text-sm font-semibold text-[var(--text)] tabular-nums">
               {languages.python}
+            </dd>
+          </div>
+          <div className="bg-[var(--bg)] px-3 py-2.5">
+            <dt className="text-xs text-[var(--muted)]">Go</dt>
+            <dd className="mt-0.5 font-mono text-sm font-semibold text-[var(--text)] tabular-nums">
+              {languages.go}
+            </dd>
+          </div>
+          <div className="bg-[var(--bg)] px-3 py-2.5">
+            <dt className="text-xs text-[var(--muted)]">Java</dt>
+            <dd className="mt-0.5 font-mono text-sm font-semibold text-[var(--text)] tabular-nums">
+              {languages.java}
+            </dd>
+          </div>
+          <div className="bg-[var(--bg)] px-3 py-2.5">
+            <dt className="text-xs text-[var(--muted)]">Rust</dt>
+            <dd className="mt-0.5 font-mono text-sm font-semibold text-[var(--text)] tabular-nums">
+              {languages.rust}
             </dd>
           </div>
         </dl>

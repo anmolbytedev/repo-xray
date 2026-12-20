@@ -152,7 +152,7 @@ export function ReportWorkspace({
     setOsvResult(null);
     setOsvLoading(false);
 
-    if (report.repo.isSample) {
+    if (report.repo.fullName === 'sample/sample-shop') {
       setChurnData(SAMPLE_CHURN_DATA);
     } else if (churnTarget?.owner && churnTarget.repo && churnTarget.branch) {
       const cached = loadCachedChurn(
@@ -440,10 +440,27 @@ export function ReportWorkspace({
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
             <span>Analyzed {formatRelativeTime(report.analyzedAt)}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              TS {report.summary.languages.typescript} / JS {report.summary.languages.javascript} / PY{' '}
-              {report.summary.languages.python}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              {(
+                [
+                  ['TS', report.summary.languages.typescript],
+                  ['JS', report.summary.languages.javascript],
+                  ['PY', report.summary.languages.python],
+                  ['GO', report.summary.languages.go],
+                  ['JAVA', report.summary.languages.java],
+                  ['RS', report.summary.languages.rust],
+                ] as const
+              )
+                .filter(([, count]) => count > 0)
+                .map(([label, count]) => (
+                  <span
+                    key={label}
+                    className="rounded border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 text-[var(--text)]"
+                  >
+                    {label} {count}
+                  </span>
+                ))}
+            </div>
             {!report.repo.isSample && !isLocal && report.repo.url.startsWith('https://github.com/') && (
               <>
                 <span aria-hidden="true">·</span>

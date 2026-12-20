@@ -115,7 +115,7 @@ export function generateHealthBadgeSvg(report: AnalysisReport): string {
 export function generateBadgeMarkdown(report: AnalysisReport): string {
   const health = computeRepoHealthGrade(report);
   const repoParam = report.repo.isSample
-    ? 'sample/sample-shop'
+    ? report.repo.fullName
     : report.repo.analyzedBranch !== report.repo.defaultBranch
       ? `${report.repo.fullName}/tree/${report.repo.analyzedBranch}`
       : report.repo.fullName;

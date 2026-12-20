@@ -65,12 +65,12 @@ export const SAMPLE_PR_FIXTURE = {
   ],
 };
 
-function makeFile(path: string, content: string): SourceFile {
+function makeFile(path: string, content: string, language: SourceFile['language'] = 'typescript'): SourceFile {
   return {
     path,
     content,
     sizeBytes: new TextEncoder().encode(content).byteLength,
-    language: 'typescript',
+    language,
   };
 }
 
@@ -373,3 +373,476 @@ export function runCatalogChecks(): boolean {
     ),
   ];
 }
+
+export const SAMPLE_GO_MOD = `module github.com/sample/sample-go
+
+go 1.22
+
+require github.com/gin-gonic/gin v1.10.0
+`;
+
+export const SAMPLE_GO_REPO_INFO: RepoInfo = {
+  owner: 'sample',
+  name: 'sample-go',
+  fullName: 'sample/sample-go',
+  description:
+    'Built-in 6-file Go service fixture with go.mod module resolution, one circular package import (orders <-> payments), and one dead-code candidate (internal/legacy/coupon.go).',
+  defaultBranch: 'main',
+  analyzedBranch: 'main',
+  url: 'https://github.com/sample/sample-go',
+  isSample: true,
+  sourceKind: 'sample',
+  stars: null,
+  language: 'Go',
+  sizeKb: 6,
+  updatedAt: null,
+};
+
+export function getSampleGoFiles(): SourceFile[] {
+  return [
+    makeFile(
+      'cmd/api/main.go',
+      `package main
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/sample/sample-go/internal/catalog"
+	"github.com/sample/sample-go/internal/orders"
+)
+
+func main() {
+	item := catalog.FindSKU("KB-65")
+	if item == "" {
+		fmt.Println("missing default SKU")
+		return
+	}
+	res := orders.PlaceOrder(item, 2)
+	_ = http.StatusOK
+	_ = gin.Version
+	fmt.Println(res)
+}
+`,
+      'go'
+    ),
+    makeFile(
+      'internal/catalog/catalog.go',
+      `package catalog
+
+import "strings"
+
+type Product struct {
+	SKU   string
+	Price int
+}
+
+func FindSKU(sku string) string {
+	clean := strings.TrimSpace(sku)
+	if clean == "" {
+		return ""
+	}
+	return strings.ToUpper(clean)
+}
+`,
+      'go'
+    ),
+    makeFile(
+      'internal/orders/orders.go',
+      `package orders
+
+import (
+	"fmt"
+
+	"github.com/sample/sample-go/internal/catalog"
+	"github.com/sample/sample-go/internal/payments"
+)
+
+func PlaceOrder(sku string, qty int) string {
+	if qty <= 0 || sku == "" {
+		return "invalid"
+	}
+	code := catalog.FindSKU(sku)
+	if !payments.Authorize(code, qty*100) {
+		return "declined"
+	}
+	return fmt.Sprintf("paid:%s", code)
+}
+
+func LookupStatus(id string) string {
+	if id == "" {
+		return "unknown"
+	}
+	return "paid"
+}
+`,
+      'go'
+    ),
+    makeFile(
+      'internal/payments/payments.go',
+      `package payments
+
+import (
+	"errors"
+
+	"github.com/sample/sample-go/internal/orders"
+)
+
+var ErrDeclined = errors.New("payment declined")
+
+func Authorize(sku string, cents int) bool {
+	if cents <= 0 || sku == "" {
+		return false
+	}
+	return orders.LookupStatus(sku) != ""
+}
+`,
+      'go'
+    ),
+    makeFile(
+      'internal/legacy/coupon.go',
+      `package legacy
+
+import "strings"
+
+func NormalizePromo(code string) string {
+	if code == "" {
+		return ""
+	}
+	return strings.TrimSpace(strings.ToUpper(code))
+}
+`,
+      'go'
+    ),
+    makeFile(
+      'internal/orders/orders_test.go',
+      `package orders
+
+import "testing"
+
+func TestPlaceOrder(t *testing.T) {
+	if got := PlaceOrder("kb-65", 1); got == "" {
+		t.Fatal("expected order output")
+	}
+}
+`,
+      'go'
+    ),
+  ];
+}
+
+export const SAMPLE_JAVA_REPO_INFO: RepoInfo = {
+  owner: 'sample',
+  name: 'sample-java',
+  fullName: 'sample/sample-java',
+  description:
+    'Built-in 7-file Java service fixture with Maven package resolution, one circular dependency (OrderService <-> PaymentService), and one dead-code candidate (LegacyDiscount.java).',
+  defaultBranch: 'main',
+  analyzedBranch: 'main',
+  url: 'https://github.com/sample/sample-java',
+  isSample: true,
+  sourceKind: 'sample',
+  stars: null,
+  language: 'Java',
+  sizeKb: 7,
+  updatedAt: null,
+};
+
+export function getSampleJavaFiles(): SourceFile[] {
+  return [
+    makeFile(
+      'src/main/java/com/sample/shop/Application.java',
+      `package com.sample.shop;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import com.sample.shop.service.CatalogService;
+import com.sample.shop.service.OrderService;
+
+@SpringBootApplication
+public class Application {
+  public static void main(String[] args) {
+    CatalogService catalog = new CatalogService();
+    OrderService orders = new OrderService();
+    if (catalog.hasStock("KB-65")) {
+      orders.submit("KB-65", 1);
+    }
+    SpringApplication.run(Application.class, args);
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/main/java/com/sample/shop/model/Order.java',
+      `package com.sample.shop.model;
+
+import java.math.BigDecimal;
+
+public class Order {
+  private final String sku;
+  private final BigDecimal total;
+
+  public Order(String sku, BigDecimal total) {
+    this.sku = sku;
+    this.total = total;
+  }
+
+  public String getSku() {
+    return sku;
+  }
+
+  public BigDecimal getTotal() {
+    return total;
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/main/java/com/sample/shop/service/CatalogService.java',
+      `package com.sample.shop.service;
+
+import java.util.List;
+import com.sample.shop.model.Order;
+
+public class CatalogService {
+  public boolean hasStock(String sku) {
+    List<String> available = List.of("KB-65", "MS-WL");
+    return sku != null && available.contains(sku);
+  }
+
+  public String describe(Order order) {
+    return order == null ? "" : order.getSku();
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/main/java/com/sample/shop/service/OrderService.java',
+      `package com.sample.shop.service;
+
+import java.math.BigDecimal;
+import com.sample.shop.model.Order;
+import com.sample.shop.service.PaymentService;
+
+public class OrderService {
+  public Order submit(String sku, int qty) {
+    if (qty <= 0 || sku == null) {
+      throw new IllegalArgumentException("invalid order");
+    }
+    PaymentService payments = new PaymentService();
+    BigDecimal amount = BigDecimal.valueOf(qty * 99L);
+    return payments.charge(new Order(sku, amount))
+        ? new Order(sku, amount)
+        : null;
+  }
+
+  public boolean isOpen(Order order) {
+    return order != null && order.getTotal().signum() > 0;
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/main/java/com/sample/shop/service/PaymentService.java',
+      `package com.sample.shop.service;
+
+import java.util.Objects;
+import com.sample.shop.model.Order;
+import com.sample.shop.service.OrderService;
+
+public class PaymentService {
+  public boolean charge(Order order) {
+    Objects.requireNonNull(order);
+    OrderService orders = new OrderService();
+    return orders.isOpen(order);
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/main/java/com/sample/shop/legacy/LegacyDiscount.java',
+      `package com.sample.shop.legacy;
+
+import java.math.BigDecimal;
+
+public class LegacyDiscount {
+  public BigDecimal compute(BigDecimal subtotal) {
+    if (subtotal == null || subtotal.signum() <= 0) {
+      return BigDecimal.ZERO;
+    }
+    return subtotal.multiply(BigDecimal.valueOf(0.10));
+  }
+}
+`,
+      'java'
+    ),
+    makeFile(
+      'src/test/java/com/sample/shop/OrderServiceTest.java',
+      `package com.sample.shop;
+
+import org.junit.jupiter.api.Test;
+import com.sample.shop.service.OrderService;
+
+public class OrderServiceTest {
+  @Test
+  void submitsOrder() {
+    OrderService svc = new OrderService();
+    svc.submit("KB-65", 1);
+  }
+}
+`,
+      'java'
+    ),
+  ];
+}
+
+export const SAMPLE_CARGO_TOML = `[package]
+name = "sample-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "1.0"
+`;
+
+export const SAMPLE_RUST_REPO_INFO: RepoInfo = {
+  owner: 'sample',
+  name: 'sample-rust',
+  fullName: 'sample/sample-rust',
+  description:
+    'Built-in 6-file Rust crate fixture with Cargo.toml dependency classification, one circular dependency (orders <-> payments), and one dead-code candidate (src/legacy_promo.rs).',
+  defaultBranch: 'main',
+  analyzedBranch: 'main',
+  url: 'https://github.com/sample/sample-rust',
+  isSample: true,
+  sourceKind: 'sample',
+  stars: null,
+  language: 'Rust',
+  sizeKb: 5,
+  updatedAt: null,
+};
+
+export function getSampleRustFiles(): SourceFile[] {
+  return [
+    makeFile(
+      'src/main.rs',
+      `mod catalog;
+mod orders;
+mod payments;
+
+use std::env;
+use crate::catalog::find_price;
+use crate::orders::submit_order;
+
+fn main() {
+    let sku = env::args().nth(1).unwrap_or_else(|| "KB-65".to_string());
+    if let Some(cents) = find_price(&sku) {
+        let _ = submit_order(&sku, cents);
+    }
+}
+`,
+      'rust'
+    ),
+    makeFile(
+      'src/catalog.rs',
+      `use std::collections::HashMap;
+
+pub fn find_price(sku: &str) -> Option<u64> {
+    let mut prices = HashMap::new();
+    prices.insert("KB-65", 14900_u64);
+    prices.insert("MS-WL", 8900_u64);
+    prices.get(sku).copied()
+}
+`,
+      'rust'
+    ),
+    makeFile(
+      'src/orders.rs',
+      `use serde::Serialize;
+use crate::catalog::find_price;
+use crate::payments::authorize_charge;
+
+#[derive(Serialize)]
+pub struct OrderSummary {
+    pub sku: String,
+    pub total_cents: u64,
+}
+
+pub fn submit_order(sku: &str, amount: u64) -> Option<OrderSummary> {
+    if amount == 0 && find_price(sku).is_none() {
+        return None;
+    }
+    if authorize_charge(sku, amount) {
+        Some(OrderSummary { sku: sku.to_string(), total_cents: amount })
+    } else {
+        None
+    }
+}
+
+pub fn is_valid_sku(sku: &str) -> bool {
+    !sku.trim().is_empty()
+}
+`,
+      'rust'
+    ),
+    makeFile(
+      'src/payments.rs',
+      `use thiserror::Error;
+use crate::orders::is_valid_sku;
+
+#[derive(Debug, Error)]
+pub enum PaymentError {
+    #[error("invalid sku")]
+    InvalidSku,
+}
+
+pub fn authorize_charge(sku: &str, cents: u64) -> bool {
+    match cents {
+        0 => false,
+        _ if is_valid_sku(sku) => true,
+        _ => false,
+    }
+}
+`,
+      'rust'
+    ),
+    makeFile(
+      'src/legacy_promo.rs',
+      `use std::cmp::min;
+
+pub fn legacy_discount(cents: u64) -> u64 {
+    if cents < 5000 {
+        return 0;
+    }
+    min(cents / 10, 2500)
+}
+`,
+      'rust'
+    ),
+    makeFile(
+      'tests/checkout_test.rs',
+      `use serde::Serialize;
+
+#[derive(Serialize)]
+struct SmokeCase {
+    ok: bool,
+}
+
+#[test]
+fn smoke() {
+    let item = SmokeCase { ok: true };
+    assert!(item.ok);
+}
+`,
+      'rust'
+    ),
+  ];
+}
+

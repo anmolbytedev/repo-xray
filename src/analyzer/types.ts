@@ -1,4 +1,10 @@
-export type SupportedLanguage = 'javascript' | 'typescript' | 'python';
+export type SupportedLanguage =
+  | 'javascript'
+  | 'typescript'
+  | 'python'
+  | 'go'
+  | 'java'
+  | 'rust';
 
 export type RiskLevel = 'low' | 'medium' | 'high';
 
@@ -54,7 +60,18 @@ export interface SourceFile {
 
 export interface ParsedImport {
   specifier: string;
-  kind: 'static' | 'side-effect' | 'require' | 'dynamic' | 're-export' | 'python-import' | 'python-from';
+  kind:
+    | 'static'
+    | 'side-effect'
+    | 'require'
+    | 'dynamic'
+    | 're-export'
+    | 'python-import'
+    | 'python-from'
+    | 'go-import'
+    | 'java-import'
+    | 'rust-use'
+    | 'rust-mod';
   line: number;
 }
 

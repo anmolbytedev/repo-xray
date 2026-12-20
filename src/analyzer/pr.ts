@@ -10,7 +10,7 @@ import { resolveImportSpecifier } from './graph';
 import { detectLanguage } from './parse';
 import { analyzeSampleRepo } from './report';
 import { SAMPLE_PR_FIXTURE } from './sample';
-import { copyReportStores } from './sourceStore';
+import { copyReportStores, getReportAuxiliaryFiles } from './sourceStore';
 import {
   AnalyzerError,
   type AnalysisReport,
@@ -144,6 +144,7 @@ export function computePrBlastRadius(
   );
   const danglingImportersByRemoved = new Map<string, Set<string>>();
   if (removedPaths.size > 0) {
+    const auxiliaryFiles = getReportAuxiliaryFiles(report);
     for (const removedPath of removedPaths) {
       danglingImportersByRemoved.set(removedPath, new Set());
       if (!reverseAdj.has(removedPath)) {
@@ -153,7 +154,9 @@ export function computePrBlastRadius(
     for (const node of report.graph.nodes) {
       if (node.unresolvedImports.length === 0) continue;
       for (const spec of node.unresolvedImports) {
-        const { resolved } = resolveImportSpecifier(node.path, spec, removedPaths, node.language);
+        const { resolved } = resolveImportSpecifier(node.path, spec, removedPaths, node.language, {
+          auxiliaryFiles,
+        });
         if (resolved && removedPaths.has(resolved)) {
           danglingImportersByRemoved.get(resolved)?.add(node.path);
           reverseAdj.get(resolved)?.add(node.path);

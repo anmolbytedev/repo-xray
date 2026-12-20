@@ -33,8 +33,8 @@ Repo X-Ray is a client-side static dependency graph, circular-import detector, a
 
 1. **Input & URL Normalization (`src/analyzer/url.ts`)** — Parses full GitHub repository URLs, Pull Request URLs, `/tree/<branch>` URLs (including branch names containing slashes like `feature/x`), and `owner/repo` shorthand using Zod validation.
 2. **Bounded GitHub Fetch or Local Archive (`src/analyzer/fetch.ts`, `src/analyzer/local.ts`)** — Fetches repo/PR metadata, git tree, and raw source files with a 6-request concurrency pool, 15s timeouts, and `AbortController` cancellation, or reads local directories/zips strictly in browser memory.
-3. **Static Import & Complexity Parsing (`src/analyzer/parse.ts`)** — Extracts static ES imports, re-exports, `require()`, dynamic `import()`, Python `import`/`from` statements, exported symbols, LOC, function/class counts, and branch complexity without executing or evaluating any repository code.
-4. **Graph, SCC & Heuristic Scoring (`src/analyzer/graph.ts`, `src/analyzer/risk.ts`)** — Resolves relative paths, index/barrel files, `@/` aliases, and Python dotted modules; separates Node/Python stdlib from external packages; computes Tarjan strongly connected components, onboarding order, boundary presets, PR blast radius, and normalized 0–100 risk scores.
+3. **Static Import & Complexity Parsing (`src/analyzer/parse.ts`)** — Extracts static ES imports, re-exports, `require()`, dynamic `import()`, Python `import`/`from`, Go `import` blocks, Java `import`/`import static`, and Rust `use`/`mod` declarations alongside exported symbols, LOC, function/class counts, and branch complexity without executing or evaluating any repository code.
+4. **Graph, SCC & Heuristic Scoring (`src/analyzer/graph.ts`, `src/analyzer/risk.ts`)** — Resolves relative paths, index/`mod.rs` barrels, `@/` aliases, Python dotted modules, `go.mod` internal packages, Java package paths (`src/main/java` and plain layouts), and Rust crate/module trees (`Cargo.toml`); separates stdlib/builtins from external packages; computes Tarjan strongly connected components, onboarding order, boundary presets, PR blast radius, and normalized 0–100 risk scores.
 
 ### Graph & File Inspector Close-Up
 
@@ -48,7 +48,7 @@ Each analyzed file receives a **relative 0–100 score** normalized against the 
 
 | Signal | Weight | What It Measures |
 | --- | ---: | --- |
-| **Branch complexity** | `35%` | Control-flow & branching tokens (`if`, `else if`/`elif`, `for`, `while`, `case`, `catch`/`except`, `&&`, `\|\|`, `??`, ternary `?`) |
+| **Branch complexity** | `35%` | Control-flow & branching tokens (`if`, `else if`/`elif`, `for`, `while`, `loop`, `match`, `case`, `catch`/`except`, `&&`, `\|\|`, `??`, `=>`, ternary `?`) |
 | **Centrality (in-degree)** | `30%` | Number of unique internal files that import this module |
 | **Size (LOC)** | `20%` | Non-blank, non-comment-only lines of code |
 | **Out-degree** | `15%` | Number of resolved internal dependencies imported by this file |
@@ -66,7 +66,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser, click **Sample-shop** for the built-in 9-file offline fixture, **Sample PR #42** for an offline PR blast radius preview, or paste any public GitHub repository or PR URL.
+Open `http://localhost:3000` in your browser, try any built-in offline fixture (**Sample-shop** TS, **Go**, **Java**, or **Rust**), **Sample PR #42** for an offline PR blast radius preview, or paste any public GitHub repository or PR URL.
 
 ### Cloudflare Pages Deployment
 
@@ -240,7 +240,11 @@ npm run build  # Production bundle build (code-split chunks)
 
 ## Honest Limitations
 
-- **Static lexical parsing only:** Computed dynamic imports, reflection, and custom `tsconfig.json` path aliases outside `@/` are not resolved. Unused-export and dependency audits are heuristic approximations (tooling, dynamic imports, or custom config plugins can produce false positives).
+- **Static lexical parsing only (no full AST):** Supported languages are TypeScript, JavaScript, Python, Go, Java, and Rust. All parsing uses comment/string-aware lexical scanning and regular expressions rather than a compiler AST:
+  - **JS / TS / Python:** Computed dynamic imports, reflection, and custom `tsconfig.json` path aliases outside `@/` are not resolved. Unused-export and dependency audits (`Knip-lite`) apply to JS/TS codebases only and are heuristic approximations.
+  - **Go:** Imports resolve at the package-directory level via `go.mod` `module` paths (every non-test `.go` file in an imported package directory is linked), `//go:build` constraints and `replace` directives are not evaluated, and vendored `vendor/` code is skipped.
+  - **Java:** Resolves explicit `import`, `import static`, and wildcard `.*` references across Maven/Gradle (`src/main/java`) and plain package layouts, plus `main` / `@SpringBootApplication` entry points. Same-package references without `import`, reflection, Spring/CDI `@Autowired` wiring, and annotation-based framework routing are not tracked.
+  - **Rust:** Expands `use` trees, `pub use` re-exports, and `mod foo;` file modules against `Cargo.toml` crate names (`main.rs`, `lib.rs`, `src/bin/*.rs`). Procedural macros, `macro_rules!`-generated imports, `include!()`, custom `#[path = "..."]` module attributes, `#[cfg(test)]` inline unit tests, and attribute-macro HTTP routing (Actix/Axum/Rocket) are not expanded.
 - **Scan & PR API caps:** Repositories are capped at **400 source files** and **200 KB per file** in the browser; GitHub Pull Request file listings return at most **300 changed files** (larger repos/PRs display explicit truncation warnings).
 - **Unauthenticated GitHub rate limits & churn sampling:** Without an optional session token, GitHub limits REST API calls to **60 requests/hour** per IP. Optional git commit churn is fetched only on demand and capped at **15 commits** unauthenticated (with a quota warning before fetching) or **100 commits** with a session token.
 - **OSV.dev version caveat & local privacy:** Vulnerability checks query `api.osv.dev` using the declared minimum semver in `package.json`—lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`) are not parsed, so reported advisories may already be patched in your lockfile. On local folder or `.zip` reports, OSV checks never run automatically; users must explicitly opt in after reviewing the exact `package@version` payload.

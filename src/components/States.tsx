@@ -166,6 +166,25 @@ export function EmptyState({
             ))}
           </div>
 
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+            <span>Offline samples:</span>
+            {[
+              { slug: 'sample/sample-shop', label: 'TypeScript' },
+              { slug: 'sample/sample-go', label: 'Go' },
+              { slug: 'sample/sample-java', label: 'Java' },
+              { slug: 'sample/sample-rust', label: 'Rust' },
+            ].map((sample) => (
+              <button
+                key={sample.slug}
+                type="button"
+                onClick={() => onSelectRepo(sample.slug, true)}
+                className="inline-flex min-h-[36px] items-center font-mono text-[12px] text-[var(--text)] underline decoration-[var(--border-strong)] underline-offset-4 transition-colors duration-150 hover:text-[var(--accent)] hover:decoration-[var(--accent)] sm:min-h-[28px]"
+              >
+                {sample.label}
+              </button>
+            ))}
+          </div>
+
           {/* Local Folder / Zip Drag-Drop Zone */}
           <div
             onDragOver={handleDragOver}
@@ -328,7 +347,8 @@ export function EmptyState({
               <h2>Graph &amp; boundary audit</h2>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
-              Builds TS/JS/Python import graphs, detects unused exports, and checks layer presets.
+              Builds TS/JS, Python, Go, Java &amp; Rust import graphs, checks layer presets, and
+              audits exports.
             </p>
           </div>
 

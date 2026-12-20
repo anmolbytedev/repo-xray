@@ -343,7 +343,7 @@ function collectImportedSymbols(
   };
 
   for (const node of report.graph.nodes) {
-    if (node.language === 'python') continue;
+    if (node.language !== 'javascript' && node.language !== 'typescript') continue;
     const raw = sourceMap.get(node.path);
     if (!raw) {
       // If source text is absent, fall back conservatively to marking resolved imports wildcard-used
@@ -455,7 +455,7 @@ export function analyzeKnipLite(
   let totalExportsChecked = 0;
 
   for (const node of report.graph.nodes) {
-    if (node.language === 'python') continue;
+    if (node.language !== 'javascript' && node.language !== 'typescript') continue;
     if (
       node.roles.includes('entry') ||
       isNamedEntryPoint(node.path) ||

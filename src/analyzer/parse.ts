@@ -6,6 +6,9 @@ const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'];
 export function detectLanguage(filePath: string): SupportedLanguage | null {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.go')) return 'go';
+  if (lower.endsWith('.java')) return 'java';
+  if (lower.endsWith('.rs')) return 'rust';
   if (TS_EXTENSIONS.some((ext) => lower.endsWith(ext))) return 'typescript';
   if (JS_EXTENSIONS.some((ext) => lower.endsWith(ext))) return 'javascript';
   return null;
@@ -19,6 +22,8 @@ export interface RawParseResult {
   complexity: number;
   imports: ParsedImport[];
   parseNote: string | null;
+  packageName?: string | null;
+  hasEntrySignature?: boolean;
 }
 
 /**
@@ -388,6 +393,622 @@ function parsePython(content: string): RawParseResult {
   return { totalLines, loc, functions, classes, complexity, imports, parseNote };
 }
 
+function stripGoCommentsPreserveLines(source: string): {
+  codeOnly: string;
+  strippedStrings: string;
+} {
+  const len = source.length;
+  let codeOut = '';
+  let noStringsOut = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') {
+          codeOut += '\n';
+          noStringsOut += '\n';
+        }
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    // Go raw string literal: multiline, no backslash escapes
+    if (ch === '`') {
+      i += 1;
+      let rawBody = '';
+      let hasNewline = false;
+      let closed = false;
+      while (i < len) {
+        const sc = source[i]!;
+        if (sc === '`') {
+          closed = true;
+          i += 1;
+          break;
+        }
+        if (sc === '\n') hasNewline = true;
+        rawBody += sc;
+        i += 1;
+      }
+      const newlinesOnly = rawBody.replace(/[^\n]/g, '');
+      codeOut += '`' + (hasNewline ? newlinesOnly : rawBody) + (closed ? '`' : '');
+      noStringsOut += '`' + newlinesOnly + (closed ? '`' : '');
+      continue;
+    }
+
+    // Go interpreted string or rune literal
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      codeOut += ch;
+      noStringsOut += ch;
+      i += 1;
+      while (i < len) {
+        const sc = source[i];
+        if (sc === '\\') {
+          const escaped = source[i + 1] ?? '';
+          codeOut += sc + escaped;
+          if (escaped === '\n') noStringsOut += '\n';
+          i += 2;
+          continue;
+        }
+        if (sc === quote) {
+          codeOut += sc;
+          noStringsOut += sc;
+          i += 1;
+          break;
+        }
+        if (sc === '\n') {
+          codeOut += sc;
+          noStringsOut += sc;
+          i += 1;
+          break;
+        }
+        codeOut += sc;
+        i += 1;
+      }
+      continue;
+    }
+
+    codeOut += ch;
+    noStringsOut += ch;
+    i += 1;
+  }
+
+  return { codeOnly: codeOut, strippedStrings: noStringsOut };
+}
+
+function parseGo(content: string): RawParseResult {
+  const { codeOnly, strippedStrings } = stripGoCommentsPreserveLines(content);
+  const { totalLines, loc } = countLoc(codeOnly);
+  const imports: ParsedImport[] = [];
+  const seen = new Set<string>();
+
+  const pushImport = (specifier: string, index: number): void => {
+    const clean = specifier.trim();
+    if (!clean) return;
+    if (seen.has(clean)) return;
+    seen.add(clean);
+    imports.push({ specifier: clean, kind: 'go-import', line: lineNumberAt(codeOnly, index) });
+  };
+
+  const pkgMatch = strippedStrings.match(/^[ \t]*package[ \t]+([A-Za-z_]\w*)/m);
+  const packageName = pkgMatch?.[1] ?? null;
+  const hasEntrySignature = packageName === 'main';
+
+  // Grouped import blocks: import ( ... )
+  const groupRe = /(?:^|[;\n])[ \t]*import[ \t]*\(([\s\S]*?)\)/gm;
+  let match: RegExpExecArray | null;
+  while ((match = groupRe.exec(codeOnly)) !== null) {
+    const block = match[1] ?? '';
+    const blockStart = match.index;
+    const itemRe = /^[ \t]*(?:[A-Za-z_.]\w*|\.)?[ \t]*(?:"([^"\n]+)"|`([^`\n]+)`)/gm;
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRe.exec(block)) !== null) {
+      const spec = itemMatch[1] ?? itemMatch[2] ?? '';
+      pushImport(spec, blockStart + itemMatch.index);
+    }
+  }
+
+  // Single-line imports: import "pkg" | import alias "pkg" | import _ "pkg" | import . "pkg"
+  const singleRe = /^[ \t]*import[ \t]+(?:[A-Za-z_.]\w*|\.)?[ \t]*(?:"([^"\n]+)"|`([^`\n]+)`)/gm;
+  while ((match = singleRe.exec(codeOnly)) !== null) {
+    const spec = match[1] ?? match[2] ?? '';
+    pushImport(spec, match.index);
+  }
+
+  const functions = countMatches(strippedStrings, /\bfunc\b/g);
+  const classes = countMatches(
+    strippedStrings,
+    /\btype\s+[A-Za-z_]\w*\s+(?:struct|interface)\b/g
+  );
+  const branchKeywords = countMatches(
+    strippedStrings,
+    /\b(?:if|for|case|default)\b/g
+  );
+  const logicalOps = countMatches(strippedStrings, /&&|\|\|/g);
+  const complexity = branchKeywords + logicalOps;
+
+  const openBraces = countMatches(strippedStrings, /\{/g);
+  const closeBraces = countMatches(strippedStrings, /\}/g);
+  const parseNote =
+    Math.abs(openBraces - closeBraces) > 2
+      ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
+      : null;
+
+  return {
+    totalLines,
+    loc,
+    functions,
+    classes,
+    complexity,
+    imports,
+    parseNote,
+    packageName,
+    hasEntrySignature,
+  };
+}
+
+function stripJavaCommentsPreserveLines(source: string): {
+  codeOnly: string;
+  strippedStrings: string;
+} {
+  const len = source.length;
+  let codeOut = '';
+  let noStringsOut = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') {
+          codeOut += '\n';
+          noStringsOut += '\n';
+        }
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    // Java 15+ text blocks """..."""
+    if (ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+      codeOut += '"""';
+      noStringsOut += '""';
+      i += 3;
+      while (i < len && source.slice(i, i + 3) !== '"""') {
+        if (source[i] === '\\' && i + 1 < len) {
+          codeOut += source[i] + source[i + 1];
+          if (source[i + 1] === '\n') noStringsOut += '\n';
+          i += 2;
+          continue;
+        }
+        codeOut += source[i];
+        if (source[i] === '\n') noStringsOut += '\n';
+        i += 1;
+      }
+      if (i < len) {
+        codeOut += '"""';
+        i += 3;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      codeOut += ch;
+      noStringsOut += ch;
+      i += 1;
+      while (i < len) {
+        const sc = source[i];
+        if (sc === '\\') {
+          const escaped = source[i + 1] ?? '';
+          codeOut += sc + escaped;
+          if (escaped === '\n') noStringsOut += '\n';
+          i += 2;
+          continue;
+        }
+        if (sc === quote) {
+          codeOut += sc;
+          noStringsOut += sc;
+          i += 1;
+          break;
+        }
+        if (sc === '\n') {
+          codeOut += sc;
+          noStringsOut += sc;
+          i += 1;
+          break;
+        }
+        codeOut += sc;
+        i += 1;
+      }
+      continue;
+    }
+
+    codeOut += ch;
+    noStringsOut += ch;
+    i += 1;
+  }
+
+  return { codeOnly: codeOut, strippedStrings: noStringsOut };
+}
+
+function parseJava(content: string): RawParseResult {
+  const { codeOnly, strippedStrings } = stripJavaCommentsPreserveLines(content);
+  const { totalLines, loc } = countLoc(codeOnly);
+  const imports: ParsedImport[] = [];
+  const seen = new Set<string>();
+
+  const pkgMatch = strippedStrings.match(/^[ \t]*package[ \t]+([A-Za-z_][\w.]*)[ \t]*;/m);
+  const packageName = pkgMatch?.[1] ?? null;
+
+  const hasEntrySignature =
+    /\b(?:public\s+static|static\s+public)\s+void\s+main\s*\(/.test(strippedStrings) ||
+    /@SpringBootApplication\b/.test(strippedStrings);
+
+  const importRe =
+    /^[ \t]*import[ \t]+(?:static[ \t]+)?([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*(?:\.\*)?)[ \t]*;/gm;
+  let match: RegExpExecArray | null;
+  while ((match = importRe.exec(strippedStrings)) !== null) {
+    const clean = (match[1] ?? '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    imports.push({
+      specifier: clean,
+      kind: 'java-import',
+      line: lineNumberAt(codeOnly, match.index),
+    });
+  }
+
+  const classes = countMatches(
+    strippedStrings,
+    /\b(?:class|interface|enum|record)\s+[A-Za-z_]\w*/g
+  );
+
+  const controlKeywords = new Set([
+    'if',
+    'for',
+    'while',
+    'switch',
+    'catch',
+    'synchronized',
+    'assert',
+    'return',
+    'else',
+  ]);
+  const methodRe =
+    /^[ \t]*(?:(?:public|private|protected|static|final|abstract|synchronized|native|default|strictfp)\s+)*(?:<[^>\n]+>\s+)?(?:[A-Za-z_][\w$.<>\[\],\s?]*\s+)?([A-Za-z_]\w*)\s*\([^;{}()\n]*\)\s*(?:throws\s+[^{;\n]+)?\{/gm;
+  let functions = 0;
+  while ((match = methodRe.exec(strippedStrings)) !== null) {
+    const name = match[1] ?? '';
+    if (!controlKeywords.has(name)) {
+      functions += 1;
+    }
+  }
+
+  const branchKeywords = countMatches(
+    strippedStrings,
+    /\b(?:if|for|while|case|catch)\b/g
+  );
+  const logicalOps = countMatches(strippedStrings, /&&|\|\|/g);
+  const ternaries = countMatches(
+    strippedStrings,
+    /[A-Za-z0-9_)\]"']\s*\?\s*(?![>:),\]}])/g
+  );
+  const complexity = branchKeywords + logicalOps + ternaries;
+
+  const openBraces = countMatches(strippedStrings, /\{/g);
+  const closeBraces = countMatches(strippedStrings, /\}/g);
+  const parseNote =
+    Math.abs(openBraces - closeBraces) > 2
+      ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
+      : null;
+
+  return {
+    totalLines,
+    loc,
+    functions,
+    classes,
+    complexity,
+    imports,
+    parseNote,
+    packageName,
+    hasEntrySignature,
+  };
+}
+
+function stripRustCommentsPreserveLines(source: string): {
+  codeOnly: string;
+  strippedStrings: string;
+} {
+  const len = source.length;
+  let codeOut = '';
+  let noStringsOut = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    // Single-line comment
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Rust supports nested block comments /* /* ... */ */
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (source[i] === '/' && source[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+          continue;
+        }
+        if (source[i] === '*' && source[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+          continue;
+        }
+        if (source[i] === '\n') {
+          codeOut += '\n';
+          noStringsOut += '\n';
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // Rust raw strings: r"...", r#"..."#, br#"..."#, cr#"..."# (not preceded by identifier char)
+    const prev = i > 0 ? source[i - 1]! : '';
+    const isWordBoundary = !/[A-Za-z0-9_]/.test(prev);
+    let rawPrefixLen = 0;
+    if (isWordBoundary && ch === 'r' && (next === '"' || next === '#')) {
+      rawPrefixLen = 1;
+    } else if (
+      isWordBoundary &&
+      (ch === 'b' || ch === 'c') &&
+      next === 'r' &&
+      (source[i + 2] === '"' || source[i + 2] === '#')
+    ) {
+      rawPrefixLen = 2;
+    }
+
+    if (rawPrefixLen > 0) {
+      let hashCount = 0;
+      let j = i + rawPrefixLen;
+      while (j < len && source[j] === '#') {
+        hashCount += 1;
+        j += 1;
+      }
+      if (source[j] === '"') {
+        const prefix = source.slice(i, j + 1);
+        codeOut += prefix;
+        noStringsOut += '""';
+        i = j + 1;
+        const closingSeq = '"' + '#'.repeat(hashCount);
+        while (i < len && source.slice(i, i + closingSeq.length) !== closingSeq) {
+          codeOut += source[i];
+          if (source[i] === '\n') noStringsOut += '\n';
+          i += 1;
+        }
+        if (i < len) {
+          codeOut += closingSeq;
+          i += closingSeq.length;
+        }
+        continue;
+      }
+    }
+
+    // Double-quoted strings (including b"..." / c"...")
+    if (ch === '"') {
+      codeOut += '"';
+      noStringsOut += '"';
+      i += 1;
+      while (i < len) {
+        const sc = source[i];
+        if (sc === '\\') {
+          const escaped = source[i + 1] ?? '';
+          codeOut += sc + escaped;
+          if (escaped === '\n') noStringsOut += '\n';
+          i += 2;
+          continue;
+        }
+        if (sc === '"') {
+          codeOut += '"';
+          noStringsOut += '"';
+          i += 1;
+          break;
+        }
+        codeOut += sc;
+        if (sc === '\n') noStringsOut += '\n';
+        i += 1;
+      }
+      continue;
+    }
+
+    // Char literals ('a', '\n', '\u{1F600}') without misreading Rust lifetimes ('a, 'static)
+    if (ch === "'") {
+      const charLit = source.slice(i, i + 16).match(/^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n\r])'/);
+      if (charLit) {
+        const raw = charLit[0];
+        codeOut += raw;
+        noStringsOut += "''";
+        i += raw.length;
+        continue;
+      }
+    }
+
+    codeOut += ch;
+    noStringsOut += ch;
+    i += 1;
+  }
+
+  return { codeOnly: codeOut, strippedStrings: noStringsOut };
+}
+
+function splitTopLevelCommas(expr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      parts.push(expr.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(expr.slice(start));
+  return parts;
+}
+
+export function expandRustUseTree(rawExpr: string, depth = 0): string[] {
+  if (depth > 8) return [];
+  const collapsed = rawExpr.replace(/\s+/g, ' ').trim().replace(/^::/, '');
+  if (!collapsed || collapsed.length > 2000) return [];
+
+  const braceStart = collapsed.indexOf('{');
+  if (braceStart === -1) {
+    const noAlias = collapsed.split(/\s+as\s+/)[0]?.trim() ?? '';
+    return noAlias ? [noAlias.replace(/^::/, '')] : [];
+  }
+
+  // Find matching closing brace for the first `{`
+  let braceDepth = 0;
+  let braceEnd = -1;
+  for (let i = braceStart; i < collapsed.length; i += 1) {
+    if (collapsed[i] === '{') braceDepth += 1;
+    else if (collapsed[i] === '}') {
+      braceDepth -= 1;
+      if (braceDepth === 0) {
+        braceEnd = i;
+        break;
+      }
+    }
+  }
+  if (braceEnd === -1) return [];
+
+  // Handle top-level comma lists (rare outside braces, e.g. shouldn't happen in valid Rust)
+  const prefix = collapsed.slice(0, braceStart).replace(/::\s*$/, '').trim();
+  const inner = collapsed.slice(braceStart + 1, braceEnd);
+  const items = splitTopLevelCommas(inner);
+  const out: string[] = [];
+
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    for (const sub of expandRustUseTree(trimmed, depth + 1)) {
+      if (sub === 'self') {
+        if (prefix) out.push(prefix);
+      } else if (sub === '*') {
+        if (prefix) out.push(`${prefix}::*`);
+      } else if (prefix) {
+        out.push(`${prefix}::${sub}`);
+      } else {
+        out.push(sub);
+      }
+    }
+  }
+  return out;
+}
+
+function parseRust(content: string): RawParseResult {
+  const { codeOnly, strippedStrings } = stripRustCommentsPreserveLines(content);
+  const { totalLines, loc } = countLoc(codeOnly);
+  const imports: ParsedImport[] = [];
+  const seen = new Set<string>();
+
+  const pushImport = (specifier: string, kind: ParsedImport['kind'], index: number): void => {
+    const clean = specifier.trim().replace(/^::/, '');
+    if (!clean) return;
+    const key = `${kind}:${clean}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    imports.push({ specifier: clean, kind, line: lineNumberAt(codeOnly, index) });
+  };
+
+  // External file modules: `[pub[(...)]] mod foo;` (trailing semicolon excludes inline `mod foo { ... }`)
+  const modRe = /^[ \t]*(?:pub(?:\s*\([^)]*\))?[ \t]+)?mod[ \t]+([A-Za-z_]\w*)[ \t]*;/gm;
+  let match: RegExpExecArray | null;
+  while ((match = modRe.exec(strippedStrings)) !== null) {
+    pushImport(match[1] ?? '', 'rust-mod', match.index);
+  }
+
+  // Legacy 2015 `extern crate serde;`
+  const externRe =
+    /^[ \t]*(?:pub[ \t]+)?extern[ \t]+crate[ \t]+([A-Za-z_]\w*)(?:[ \t]+as[ \t]+[A-Za-z_]\w*)?[ \t]*;/gm;
+  while ((match = externRe.exec(strippedStrings)) !== null) {
+    const crateName = match[1] ?? '';
+    if (crateName && crateName !== 'self') {
+      pushImport(crateName, 'rust-use', match.index);
+    }
+  }
+
+  // Use declarations: `[pub[(...)]] use ...;`
+  const useRe = /^[ \t]*(?:(pub(?:\s*\([^)]*\))?)[ \t]+)?use[ \t]+([^;]+);/gm;
+  while ((match = useRe.exec(strippedStrings)) !== null) {
+    const visibility = (match[1] ?? '').trim();
+    const expr = (match[2] ?? '').trim();
+    // Skip accidental runaway matches across function bodies or macro interpolations (`#var`, `$crate`)
+    if (expr.includes(' fn ') || expr.includes(';') || expr.includes('#')) continue;
+    const kind: ParsedImport['kind'] = visibility.startsWith('pub') ? 're-export' : 'rust-use';
+    const expanded = expandRustUseTree(expr);
+    for (const item of expanded) {
+      pushImport(item, kind, match.index);
+    }
+  }
+
+  const functions = countMatches(strippedStrings, /\b(?:async\s+)?fn\s+[A-Za-z_]\w*/g);
+  const classes = countMatches(strippedStrings, /\b(?:struct|enum|trait)\s+[A-Za-z_]\w*/g);
+  const branchKeywords = countMatches(
+    strippedStrings,
+    /\b(?:if|for|while|loop|match)\b/g
+  );
+  const logicalOps = countMatches(strippedStrings, /&&|\|\||=>/g);
+  const complexity = branchKeywords + logicalOps;
+
+  const openBraces = countMatches(strippedStrings, /\{/g);
+  const closeBraces = countMatches(strippedStrings, /\}/g);
+  const parseNote =
+    Math.abs(openBraces - closeBraces) > 2
+      ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.`
+      : null;
+
+  return { totalLines, loc, functions, classes, complexity, imports, parseNote };
+}
+
 export function parseSourceFile(
   filePath: string,
   content: string,
@@ -409,6 +1030,15 @@ export function parseSourceFile(
 
     if (language === 'python') {
       return parsePython(content);
+    }
+    if (language === 'go') {
+      return parseGo(content);
+    }
+    if (language === 'java') {
+      return parseJava(content);
+    }
+    if (language === 'rust') {
+      return parseRust(content);
     }
     return parseJsTs(content);
   } catch (err) {

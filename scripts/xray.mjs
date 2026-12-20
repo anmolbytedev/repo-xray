@@ -5251,6 +5251,9 @@ var TS_EXTENSIONS = [
 function detectLanguage(filePath) {
 	const lower = filePath.toLowerCase();
 	if (lower.endsWith(".py")) return "python";
+	if (lower.endsWith(".go")) return "go";
+	if (lower.endsWith(".java")) return "java";
+	if (lower.endsWith(".rs")) return "rust";
 	if (TS_EXTENSIONS.some((ext) => lower.endsWith(ext))) return "typescript";
 	if (JS_EXTENSIONS.some((ext) => lower.endsWith(ext))) return "javascript";
 	return null;
@@ -5535,6 +5538,489 @@ function parsePython(content) {
 		parseNote: Math.abs(openParens - closeParens) > 2 ? `Unbalanced parentheses detected (${openParens} open, ${closeParens} close); metrics are best-effort.` : null
 	};
 }
+function stripGoCommentsPreserveLines(source) {
+	const len = source.length;
+	let codeOut = "";
+	let noStringsOut = "";
+	let i = 0;
+	while (i < len) {
+		const ch = source[i];
+		const next = source[i + 1];
+		if (ch === "/" && next === "/") {
+			i += 2;
+			while (i < len && source[i] !== "\n") i += 1;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			i += 2;
+			while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+				if (source[i] === "\n") {
+					codeOut += "\n";
+					noStringsOut += "\n";
+				}
+				i += 1;
+			}
+			i += 2;
+			continue;
+		}
+		if (ch === "`") {
+			i += 1;
+			let rawBody = "";
+			let hasNewline = false;
+			let closed = false;
+			while (i < len) {
+				const sc = source[i];
+				if (sc === "`") {
+					closed = true;
+					i += 1;
+					break;
+				}
+				if (sc === "\n") hasNewline = true;
+				rawBody += sc;
+				i += 1;
+			}
+			const newlinesOnly = rawBody.replace(/[^\n]/g, "");
+			codeOut += "`" + (hasNewline ? newlinesOnly : rawBody) + (closed ? "`" : "");
+			noStringsOut += "`" + newlinesOnly + (closed ? "`" : "");
+			continue;
+		}
+		if (ch === "\"" || ch === "'") {
+			const quote = ch;
+			codeOut += ch;
+			noStringsOut += ch;
+			i += 1;
+			while (i < len) {
+				const sc = source[i];
+				if (sc === "\\") {
+					const escaped = source[i + 1] ?? "";
+					codeOut += sc + escaped;
+					if (escaped === "\n") noStringsOut += "\n";
+					i += 2;
+					continue;
+				}
+				if (sc === quote) {
+					codeOut += sc;
+					noStringsOut += sc;
+					i += 1;
+					break;
+				}
+				if (sc === "\n") {
+					codeOut += sc;
+					noStringsOut += sc;
+					i += 1;
+					break;
+				}
+				codeOut += sc;
+				i += 1;
+			}
+			continue;
+		}
+		codeOut += ch;
+		noStringsOut += ch;
+		i += 1;
+	}
+	return {
+		codeOnly: codeOut,
+		strippedStrings: noStringsOut
+	};
+}
+function parseGo(content) {
+	const { codeOnly, strippedStrings } = stripGoCommentsPreserveLines(content);
+	const { totalLines, loc } = countLoc(codeOnly);
+	const imports = [];
+	const seen = /* @__PURE__ */ new Set();
+	const pushImport = (specifier, index) => {
+		const clean = specifier.trim();
+		if (!clean) return;
+		if (seen.has(clean)) return;
+		seen.add(clean);
+		imports.push({
+			specifier: clean,
+			kind: "go-import",
+			line: lineNumberAt(codeOnly, index)
+		});
+	};
+	const packageName = strippedStrings.match(/^[ \t]*package[ \t]+([A-Za-z_]\w*)/m)?.[1] ?? null;
+	const hasEntrySignature = packageName === "main";
+	const groupRe = /(?:^|[;\n])[ \t]*import[ \t]*\(([\s\S]*?)\)/gm;
+	let match;
+	while ((match = groupRe.exec(codeOnly)) !== null) {
+		const block = match[1] ?? "";
+		const blockStart = match.index;
+		const itemRe = /^[ \t]*(?:[A-Za-z_.]\w*|\.)?[ \t]*(?:"([^"\n]+)"|`([^`\n]+)`)/gm;
+		let itemMatch;
+		while ((itemMatch = itemRe.exec(block)) !== null) pushImport(itemMatch[1] ?? itemMatch[2] ?? "", blockStart + itemMatch.index);
+	}
+	const singleRe = /^[ \t]*import[ \t]+(?:[A-Za-z_.]\w*|\.)?[ \t]*(?:"([^"\n]+)"|`([^`\n]+)`)/gm;
+	while ((match = singleRe.exec(codeOnly)) !== null) pushImport(match[1] ?? match[2] ?? "", match.index);
+	const functions = countMatches(strippedStrings, /\bfunc\b/g);
+	const classes = countMatches(strippedStrings, /\btype\s+[A-Za-z_]\w*\s+(?:struct|interface)\b/g);
+	const complexity = countMatches(strippedStrings, /\b(?:if|for|case|default)\b/g) + countMatches(strippedStrings, /&&|\|\|/g);
+	const openBraces = countMatches(strippedStrings, /\{/g);
+	const closeBraces = countMatches(strippedStrings, /\}/g);
+	return {
+		totalLines,
+		loc,
+		functions,
+		classes,
+		complexity,
+		imports,
+		parseNote: Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null,
+		packageName,
+		hasEntrySignature
+	};
+}
+function stripJavaCommentsPreserveLines(source) {
+	const len = source.length;
+	let codeOut = "";
+	let noStringsOut = "";
+	let i = 0;
+	while (i < len) {
+		const ch = source[i];
+		const next = source[i + 1];
+		if (ch === "/" && next === "/") {
+			i += 2;
+			while (i < len && source[i] !== "\n") i += 1;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			i += 2;
+			while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+				if (source[i] === "\n") {
+					codeOut += "\n";
+					noStringsOut += "\n";
+				}
+				i += 1;
+			}
+			i += 2;
+			continue;
+		}
+		if (ch === "\"" && source[i + 1] === "\"" && source[i + 2] === "\"") {
+			codeOut += "\"\"\"";
+			noStringsOut += "\"\"";
+			i += 3;
+			while (i < len && source.slice(i, i + 3) !== "\"\"\"") {
+				if (source[i] === "\\" && i + 1 < len) {
+					codeOut += source[i] + source[i + 1];
+					if (source[i + 1] === "\n") noStringsOut += "\n";
+					i += 2;
+					continue;
+				}
+				codeOut += source[i];
+				if (source[i] === "\n") noStringsOut += "\n";
+				i += 1;
+			}
+			if (i < len) {
+				codeOut += "\"\"\"";
+				i += 3;
+			}
+			continue;
+		}
+		if (ch === "\"" || ch === "'") {
+			const quote = ch;
+			codeOut += ch;
+			noStringsOut += ch;
+			i += 1;
+			while (i < len) {
+				const sc = source[i];
+				if (sc === "\\") {
+					const escaped = source[i + 1] ?? "";
+					codeOut += sc + escaped;
+					if (escaped === "\n") noStringsOut += "\n";
+					i += 2;
+					continue;
+				}
+				if (sc === quote) {
+					codeOut += sc;
+					noStringsOut += sc;
+					i += 1;
+					break;
+				}
+				if (sc === "\n") {
+					codeOut += sc;
+					noStringsOut += sc;
+					i += 1;
+					break;
+				}
+				codeOut += sc;
+				i += 1;
+			}
+			continue;
+		}
+		codeOut += ch;
+		noStringsOut += ch;
+		i += 1;
+	}
+	return {
+		codeOnly: codeOut,
+		strippedStrings: noStringsOut
+	};
+}
+function parseJava(content) {
+	const { codeOnly, strippedStrings } = stripJavaCommentsPreserveLines(content);
+	const { totalLines, loc } = countLoc(codeOnly);
+	const imports = [];
+	const seen = /* @__PURE__ */ new Set();
+	const packageName = strippedStrings.match(/^[ \t]*package[ \t]+([A-Za-z_][\w.]*)[ \t]*;/m)?.[1] ?? null;
+	const hasEntrySignature = /\b(?:public\s+static|static\s+public)\s+void\s+main\s*\(/.test(strippedStrings) || /@SpringBootApplication\b/.test(strippedStrings);
+	const importRe = /^[ \t]*import[ \t]+(?:static[ \t]+)?([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*(?:\.\*)?)[ \t]*;/gm;
+	let match;
+	while ((match = importRe.exec(strippedStrings)) !== null) {
+		const clean = (match[1] ?? "").trim();
+		if (!clean || seen.has(clean)) continue;
+		seen.add(clean);
+		imports.push({
+			specifier: clean,
+			kind: "java-import",
+			line: lineNumberAt(codeOnly, match.index)
+		});
+	}
+	const classes = countMatches(strippedStrings, /\b(?:class|interface|enum|record)\s+[A-Za-z_]\w*/g);
+	const controlKeywords = /* @__PURE__ */ new Set([
+		"if",
+		"for",
+		"while",
+		"switch",
+		"catch",
+		"synchronized",
+		"assert",
+		"return",
+		"else"
+	]);
+	const methodRe = /^[ \t]*(?:(?:public|private|protected|static|final|abstract|synchronized|native|default|strictfp)\s+)*(?:<[^>\n]+>\s+)?(?:[A-Za-z_][\w$.<>\[\],\s?]*\s+)?([A-Za-z_]\w*)\s*\([^;{}()\n]*\)\s*(?:throws\s+[^{;\n]+)?\{/gm;
+	let functions = 0;
+	while ((match = methodRe.exec(strippedStrings)) !== null) {
+		const name = match[1] ?? "";
+		if (!controlKeywords.has(name)) functions += 1;
+	}
+	const branchKeywords = countMatches(strippedStrings, /\b(?:if|for|while|case|catch)\b/g);
+	const logicalOps = countMatches(strippedStrings, /&&|\|\|/g);
+	const ternaries = countMatches(strippedStrings, /[A-Za-z0-9_)\]"']\s*\?\s*(?![>:),\]}])/g);
+	const complexity = branchKeywords + logicalOps + ternaries;
+	const openBraces = countMatches(strippedStrings, /\{/g);
+	const closeBraces = countMatches(strippedStrings, /\}/g);
+	const parseNote = Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null;
+	return {
+		totalLines,
+		loc,
+		functions,
+		classes,
+		complexity,
+		imports,
+		parseNote,
+		packageName,
+		hasEntrySignature
+	};
+}
+function stripRustCommentsPreserveLines(source) {
+	const len = source.length;
+	let codeOut = "";
+	let noStringsOut = "";
+	let i = 0;
+	while (i < len) {
+		const ch = source[i];
+		const next = source[i + 1];
+		if (ch === "/" && next === "/") {
+			i += 2;
+			while (i < len && source[i] !== "\n") i += 1;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			let depth = 1;
+			i += 2;
+			while (i < len && depth > 0) {
+				if (source[i] === "/" && source[i + 1] === "*") {
+					depth += 1;
+					i += 2;
+					continue;
+				}
+				if (source[i] === "*" && source[i + 1] === "/") {
+					depth -= 1;
+					i += 2;
+					continue;
+				}
+				if (source[i] === "\n") {
+					codeOut += "\n";
+					noStringsOut += "\n";
+				}
+				i += 1;
+			}
+			continue;
+		}
+		const prev = i > 0 ? source[i - 1] : "";
+		const isWordBoundary = !/[A-Za-z0-9_]/.test(prev);
+		let rawPrefixLen = 0;
+		if (isWordBoundary && ch === "r" && (next === "\"" || next === "#")) rawPrefixLen = 1;
+		else if (isWordBoundary && (ch === "b" || ch === "c") && next === "r" && (source[i + 2] === "\"" || source[i + 2] === "#")) rawPrefixLen = 2;
+		if (rawPrefixLen > 0) {
+			let hashCount = 0;
+			let j = i + rawPrefixLen;
+			while (j < len && source[j] === "#") {
+				hashCount += 1;
+				j += 1;
+			}
+			if (source[j] === "\"") {
+				const prefix = source.slice(i, j + 1);
+				codeOut += prefix;
+				noStringsOut += "\"\"";
+				i = j + 1;
+				const closingSeq = "\"" + "#".repeat(hashCount);
+				while (i < len && source.slice(i, i + closingSeq.length) !== closingSeq) {
+					codeOut += source[i];
+					if (source[i] === "\n") noStringsOut += "\n";
+					i += 1;
+				}
+				if (i < len) {
+					codeOut += closingSeq;
+					i += closingSeq.length;
+				}
+				continue;
+			}
+		}
+		if (ch === "\"") {
+			codeOut += "\"";
+			noStringsOut += "\"";
+			i += 1;
+			while (i < len) {
+				const sc = source[i];
+				if (sc === "\\") {
+					const escaped = source[i + 1] ?? "";
+					codeOut += sc + escaped;
+					if (escaped === "\n") noStringsOut += "\n";
+					i += 2;
+					continue;
+				}
+				if (sc === "\"") {
+					codeOut += "\"";
+					noStringsOut += "\"";
+					i += 1;
+					break;
+				}
+				codeOut += sc;
+				if (sc === "\n") noStringsOut += "\n";
+				i += 1;
+			}
+			continue;
+		}
+		if (ch === "'") {
+			const charLit = source.slice(i, i + 16).match(/^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n\r])'/);
+			if (charLit) {
+				const raw = charLit[0];
+				codeOut += raw;
+				noStringsOut += "''";
+				i += raw.length;
+				continue;
+			}
+		}
+		codeOut += ch;
+		noStringsOut += ch;
+		i += 1;
+	}
+	return {
+		codeOnly: codeOut,
+		strippedStrings: noStringsOut
+	};
+}
+function splitTopLevelCommas(expr) {
+	const parts = [];
+	let depth = 0;
+	let start = 0;
+	for (let i = 0; i < expr.length; i += 1) {
+		const ch = expr[i];
+		if (ch === "{") depth += 1;
+		else if (ch === "}") depth = Math.max(0, depth - 1);
+		else if (ch === "," && depth === 0) {
+			parts.push(expr.slice(start, i));
+			start = i + 1;
+		}
+	}
+	parts.push(expr.slice(start));
+	return parts;
+}
+function expandRustUseTree(rawExpr, depth = 0) {
+	if (depth > 8) return [];
+	const collapsed = rawExpr.replace(/\s+/g, " ").trim().replace(/^::/, "");
+	if (!collapsed || collapsed.length > 2e3) return [];
+	const braceStart = collapsed.indexOf("{");
+	if (braceStart === -1) {
+		const noAlias = collapsed.split(/\s+as\s+/)[0]?.trim() ?? "";
+		return noAlias ? [noAlias.replace(/^::/, "")] : [];
+	}
+	let braceDepth = 0;
+	let braceEnd = -1;
+	for (let i = braceStart; i < collapsed.length; i += 1) if (collapsed[i] === "{") braceDepth += 1;
+	else if (collapsed[i] === "}") {
+		braceDepth -= 1;
+		if (braceDepth === 0) {
+			braceEnd = i;
+			break;
+		}
+	}
+	if (braceEnd === -1) return [];
+	const prefix = collapsed.slice(0, braceStart).replace(/::\s*$/, "").trim();
+	const items = splitTopLevelCommas(collapsed.slice(braceStart + 1, braceEnd));
+	const out = [];
+	for (const item of items) {
+		const trimmed = item.trim();
+		if (!trimmed) continue;
+		for (const sub of expandRustUseTree(trimmed, depth + 1)) if (sub === "self") {
+			if (prefix) out.push(prefix);
+		} else if (sub === "*") {
+			if (prefix) out.push(`${prefix}::*`);
+		} else if (prefix) out.push(`${prefix}::${sub}`);
+		else out.push(sub);
+	}
+	return out;
+}
+function parseRust(content) {
+	const { codeOnly, strippedStrings } = stripRustCommentsPreserveLines(content);
+	const { totalLines, loc } = countLoc(codeOnly);
+	const imports = [];
+	const seen = /* @__PURE__ */ new Set();
+	const pushImport = (specifier, kind, index) => {
+		const clean = specifier.trim().replace(/^::/, "");
+		if (!clean) return;
+		const key = `${kind}:${clean}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		imports.push({
+			specifier: clean,
+			kind,
+			line: lineNumberAt(codeOnly, index)
+		});
+	};
+	const modRe = /^[ \t]*(?:pub(?:\s*\([^)]*\))?[ \t]+)?mod[ \t]+([A-Za-z_]\w*)[ \t]*;/gm;
+	let match;
+	while ((match = modRe.exec(strippedStrings)) !== null) pushImport(match[1] ?? "", "rust-mod", match.index);
+	const externRe = /^[ \t]*(?:pub[ \t]+)?extern[ \t]+crate[ \t]+([A-Za-z_]\w*)(?:[ \t]+as[ \t]+[A-Za-z_]\w*)?[ \t]*;/gm;
+	while ((match = externRe.exec(strippedStrings)) !== null) {
+		const crateName = match[1] ?? "";
+		if (crateName && crateName !== "self") pushImport(crateName, "rust-use", match.index);
+	}
+	const useRe = /^[ \t]*(?:(pub(?:\s*\([^)]*\))?)[ \t]+)?use[ \t]+([^;]+);/gm;
+	while ((match = useRe.exec(strippedStrings)) !== null) {
+		const visibility = (match[1] ?? "").trim();
+		const expr = (match[2] ?? "").trim();
+		if (expr.includes(" fn ") || expr.includes(";") || expr.includes("#")) continue;
+		const kind = visibility.startsWith("pub") ? "re-export" : "rust-use";
+		const expanded = expandRustUseTree(expr);
+		for (const item of expanded) pushImport(item, kind, match.index);
+	}
+	const functions = countMatches(strippedStrings, /\b(?:async\s+)?fn\s+[A-Za-z_]\w*/g);
+	const classes = countMatches(strippedStrings, /\b(?:struct|enum|trait)\s+[A-Za-z_]\w*/g);
+	const complexity = countMatches(strippedStrings, /\b(?:if|for|while|loop|match)\b/g) + countMatches(strippedStrings, /&&|\|\||=>/g);
+	const openBraces = countMatches(strippedStrings, /\{/g);
+	const closeBraces = countMatches(strippedStrings, /\}/g);
+	return {
+		totalLines,
+		loc,
+		functions,
+		classes,
+		complexity,
+		imports,
+		parseNote: Math.abs(openBraces - closeBraces) > 2 ? `Unbalanced braces detected (${openBraces} open, ${closeBraces} close); metrics are best-effort.` : null
+	};
+}
 function parseSourceFile(filePath, content, language) {
 	try {
 		if (content.includes("\0")) return {
@@ -5547,6 +6033,9 @@ function parseSourceFile(filePath, content, language) {
 			parseNote: `Skipped parsing ${filePath}: binary content detected.`
 		};
 		if (language === "python") return parsePython(content);
+		if (language === "go") return parseGo(content);
+		if (language === "java") return parseJava(content);
+		if (language === "rust") return parseRust(content);
 		return parseJsTs(content);
 	} catch (err) {
 		return {
@@ -5594,6 +6083,11 @@ function stem(path) {
 	const base = basename(path);
 	const idx = base.lastIndexOf(".");
 	return idx === -1 ? base : base.slice(0, idx);
+}
+function joinPosix(dir, rel) {
+	if (!dir) return normalizePosixPath(rel);
+	if (!rel) return normalizePosixPath(dir);
+	return normalizePosixPath(`${dir}/${rel}`);
 }
 var NODE_BUILTINS = /* @__PURE__ */ new Set([
 	"assert",
@@ -5745,14 +6239,187 @@ var PYTHON_STDLIB = /* @__PURE__ */ new Set([
 	"zlib",
 	"zoneinfo"
 ]);
-function classifyExternalSpecifier(specifier, isPython) {
-	if (isPython) {
+var RUST_STDLIB = /* @__PURE__ */ new Set([
+	"std",
+	"core",
+	"alloc",
+	"proc_macro",
+	"test"
+]);
+function parseGoModules(auxiliaryFiles) {
+	if (!auxiliaryFiles || auxiliaryFiles.size === 0) return [];
+	const modules = [];
+	for (const [filePath, raw] of auxiliaryFiles.entries()) {
+		const cleanPath = normalizePosixPath(filePath);
+		if (basename(cleanPath).toLowerCase() !== "go.mod") continue;
+		const m = raw.replace(/\/\/[^\n]*/g, "").match(/^[ \t]*module[ \t]+(?:"([^"\n]+)"|`([^`\n]+)`|([^\s]+))/m);
+		const modPath = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+		if (!modPath) continue;
+		modules.push({
+			dir: dirname(cleanPath),
+			modulePath: modPath.replace(/\/+$/, "")
+		});
+	}
+	return modules.sort((a, b) => b.dir.length - a.dir.length || a.dir.localeCompare(b.dir));
+}
+function parseCargoManifests(auxiliaryFiles) {
+	if (!auxiliaryFiles || auxiliaryFiles.size === 0) return [];
+	const manifests = [];
+	for (const [filePath, raw] of auxiliaryFiles.entries()) {
+		const cleanPath = normalizePosixPath(filePath);
+		if (basename(cleanPath).toLowerCase() !== "cargo.toml") continue;
+		let section = "";
+		let packageName = null;
+		const declaredCrates = /* @__PURE__ */ new Map();
+		const depSectionRe = /^(?:workspace\.)?(?:dev-dependencies|build-dependencies|dependencies)$|^target\.[^.]+\.(?:dev-dependencies|build-dependencies|dependencies)$/i;
+		const depSubtableRe = /^(?:workspace\.)?(?:dev-dependencies|build-dependencies|dependencies)\.([A-Za-z0-9_-]+)$/i;
+		const lines = raw.split(/\r?\n/);
+		for (const rawLine of lines) {
+			let line = "";
+			let inQuote = null;
+			for (let i = 0; i < rawLine.length; i += 1) {
+				const ch = rawLine[i];
+				if ((ch === "\"" || ch === "'") && rawLine[i - 1] !== "\\") inQuote = inQuote === ch ? null : inQuote === null ? ch : inQuote;
+				else if (ch === "#" && inQuote === null) break;
+				line += ch;
+			}
+			const trimmed = line.trim();
+			if (!trimmed) continue;
+			const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
+			if (secMatch) {
+				section = (secMatch[1] ?? "").trim();
+				const subMatch = section.match(depSubtableRe);
+				if (subMatch?.[1]) {
+					const crateRaw = subMatch[1].trim();
+					declaredCrates.set(crateRaw.replace(/-/g, "_"), crateRaw);
+				}
+				continue;
+			}
+			if (section.toLowerCase() === "package" && packageName === null) {
+				const nameMatch = trimmed.match(/^name\s*=\s*["']([^"']+)["']/);
+				if (nameMatch?.[1]) packageName = nameMatch[1].trim();
+				continue;
+			}
+			if (depSectionRe.test(section)) {
+				const kvMatch = trimmed.match(/^["']?([A-Za-z0-9_-]+)["']?\s*=/);
+				if (kvMatch?.[1]) {
+					const crateRaw = kvMatch[1].trim();
+					declaredCrates.set(crateRaw.replace(/-/g, "_"), crateRaw);
+				}
+			}
+		}
+		manifests.push({
+			dir: dirname(cleanPath),
+			packageName,
+			packageNameNorm: packageName ? packageName.replace(/-/g, "_") : null,
+			declaredCrates
+		});
+	}
+	return manifests.sort((a, b) => b.dir.length - a.dir.length || a.dir.localeCompare(b.dir));
+}
+var JAVA_SOURCE_ROOT_RE = /^(?:.*\/)?(?:app\/)?src\/(?:main|test)\/java\/|^(?:.*\/)?src\/java\/|^(?:.*\/)?src\//i;
+function buildJavaIndex(filePaths, parsedMap) {
+	const classToPaths = /* @__PURE__ */ new Map();
+	const pkgToPaths = /* @__PURE__ */ new Map();
+	const addClass = (key, filePath) => {
+		if (!key) return;
+		const list = classToPaths.get(key);
+		if (list) {
+			if (!list.includes(filePath)) list.push(filePath);
+		} else classToPaths.set(key, [filePath]);
+	};
+	const addPkg = (pkg, filePath) => {
+		if (!pkg || isTestFile(filePath)) return;
+		const list = pkgToPaths.get(pkg);
+		if (list) {
+			if (!list.includes(filePath)) list.push(filePath);
+		} else pkgToPaths.set(pkg, [filePath]);
+	};
+	for (const filePath of filePaths) {
+		if (!filePath.toLowerCase().endsWith(".java")) continue;
+		const norm = normalizePosixPath(filePath);
+		const dotFromPath = norm.replace(JAVA_SOURCE_ROOT_RE, "").replace(/\.java$/i, "").replace(/\//g, ".");
+		if (dotFromPath) {
+			addClass(dotFromPath, norm);
+			const lastDot = dotFromPath.lastIndexOf(".");
+			if (lastDot > 0) addPkg(dotFromPath.slice(0, lastDot), norm);
+		}
+		const parsedPkg = parsedMap?.get(filePath)?.packageName;
+		if (parsedPkg) {
+			addClass(`${parsedPkg}.${stem(norm)}`, norm);
+			addPkg(parsedPkg, norm);
+		}
+	}
+	return {
+		classToPaths,
+		pkgToPaths
+	};
+}
+function classifyGoExternal(specifier) {
+	const clean = specifier.trim();
+	const parts = clean.split("/").filter(Boolean);
+	const first = parts[0] ?? clean;
+	if (!first.includes(".")) return {
+		name: clean,
+		isBuiltin: true
+	};
+	if ((first === "github.com" || first === "gitlab.com" || first === "bitbucket.org" || first === "golang.org" && parts[1] === "x") && parts.length >= 3) return {
+		name: parts.slice(0, 3).join("/"),
+		isBuiltin: false
+	};
+	if (parts.length >= 2) return {
+		name: parts.slice(0, 2).join("/"),
+		isBuiltin: false
+	};
+	return {
+		name: clean,
+		isBuiltin: false
+	};
+}
+function classifyJavaExternal(specifier) {
+	const clean = specifier.replace(/\*$/, "").replace(/\.$/, "").trim();
+	const parts = clean.split(".").filter(Boolean);
+	const root = parts[0] ?? "";
+	if (root === "java" || root === "javax" || root === "sun" || root === "jdk") return {
+		name: parts.slice(0, Math.min(2, parts.length)).join(".") || clean,
+		isBuiltin: true
+	};
+	const pkgParts = [...parts];
+	while (pkgParts.length > 1 && /^[A-Z]/.test(pkgParts[pkgParts.length - 1] ?? "")) pkgParts.pop();
+	return {
+		name: pkgParts.length >= 3 && /^(?:com|org|net|io|dev|edu|gov|de|uk|fr|nl)$/i.test(pkgParts[0] ?? "") ? pkgParts.slice(0, 3).join(".") : pkgParts.slice(0, Math.min(2, pkgParts.length)).join(".") || clean,
+		isBuiltin: false
+	};
+}
+function classifyRustExternal(specifier, cargoManifests) {
+	const crateRoot = (specifier.split("::")[0] ?? specifier).replace(/^::/, "").trim();
+	if (RUST_STDLIB.has(crateRoot)) return {
+		name: crateRoot,
+		isBuiltin: true
+	};
+	for (const manifest of cargoManifests) {
+		const original = manifest.declaredCrates.get(crateRoot);
+		if (original) return {
+			name: original,
+			isBuiltin: false
+		};
+	}
+	return {
+		name: crateRoot,
+		isBuiltin: false
+	};
+}
+function classifyExternalSpecifier(specifier, language, cargoManifests = []) {
+	if (language === "python") {
 		const root = specifier.split(".")[0] ?? specifier;
 		return {
 			name: root,
 			isBuiltin: PYTHON_STDLIB.has(root)
 		};
 	}
+	if (language === "go") return classifyGoExternal(specifier);
+	if (language === "java") return classifyJavaExternal(specifier);
+	if (language === "rust") return classifyRustExternal(specifier, cargoManifests);
 	if (specifier.startsWith("node:")) return {
 		name: `node:${specifier.slice(5).split("/")[0] ?? specifier.slice(5)}`,
 		isBuiltin: true
@@ -5767,13 +6434,259 @@ function classifyExternalSpecifier(specifier, isPython) {
 		isBuiltin: false
 	};
 }
-function resolveImportSpecifier(fromPath, specifier, allFiles, language) {
+function findNearestGoModule(fromPath, goModules) {
+	for (const mod of goModules) if (!mod.dir || fromPath.startsWith(`${mod.dir}/`)) return mod;
+	return goModules[0] ?? null;
+}
+function findNearestCargoManifest(fromPath, manifests) {
+	for (const manifest of manifests) if (!manifest.dir || fromPath.startsWith(`${manifest.dir}/`)) return manifest;
+	return manifests[0] ?? null;
+}
+function resolveGoImportTargets(fromPath, specifier, allFiles, goModules) {
+	if (specifier.startsWith("./") || specifier.startsWith("../")) return {
+		resolved: collectGoDirFiles(fromPath, normalizePosixPath(dirname(fromPath) ? `${dirname(fromPath)}/${specifier}` : specifier), allFiles),
+		isExternal: false
+	};
+	const preferredMod = findNearestGoModule(fromPath, goModules);
+	const candidateMods = preferredMod ? [preferredMod, ...goModules.filter((m) => m !== preferredMod)] : goModules;
+	for (const mod of candidateMods) if (specifier === mod.modulePath || specifier.startsWith(`${mod.modulePath}/`)) {
+		const subPkg = specifier === mod.modulePath ? "" : specifier.slice(mod.modulePath.length + 1);
+		return {
+			resolved: collectGoDirFiles(fromPath, joinPosix(mod.dir, subPkg), allFiles),
+			isExternal: false
+		};
+	}
+	return {
+		resolved: [],
+		isExternal: true
+	};
+}
+function collectGoDirFiles(fromPath, targetDir, allFiles) {
+	const pkgName = basename(targetDir);
+	const matches = [];
+	for (const candidate of allFiles) {
+		if (candidate === fromPath) continue;
+		if (!candidate.toLowerCase().endsWith(".go")) continue;
+		if (isTestFile(candidate)) continue;
+		if (dirname(candidate) === targetDir) matches.push(candidate);
+	}
+	matches.sort((a, b) => {
+		return (stem(a) === pkgName || stem(a) === "main" ? 0 : 1) - (stem(b) === pkgName || stem(b) === "main" ? 0 : 1) || a.localeCompare(b);
+	});
+	return matches.slice(0, 12);
+}
+function resolveJavaImportTargets(fromPath, specifier, allFiles, javaIndex) {
+	const clean = specifier.trim();
+	if (/^(?:java|javax|sun|jdk)\./.test(clean)) return {
+		resolved: [],
+		isExternal: true
+	};
+	if (clean.endsWith(".*")) {
+		const pkg = clean.slice(0, -2);
+		const pkgFiles = (javaIndex.pkgToPaths.get(pkg) ?? []).filter((f) => f !== fromPath);
+		if (pkgFiles.length > 0) return {
+			resolved: [...pkgFiles].sort().slice(0, 15),
+			isExternal: false
+		};
+		return {
+			resolved: [],
+			isExternal: true
+		};
+	}
+	let candidate = clean;
+	while (candidate.includes(".")) {
+		const found = javaIndex.classToPaths.get(candidate);
+		if (found && found.length > 0) return {
+			resolved: found.filter((f) => f !== fromPath).slice(0, 5),
+			isExternal: false
+		};
+		const lastDot = candidate.lastIndexOf(".");
+		candidate = candidate.slice(0, lastDot);
+	}
+	const slashed = clean.replace(/\./g, "/");
+	for (const file of allFiles) {
+		if (file === fromPath || !file.toLowerCase().endsWith(".java")) continue;
+		if (file === `${slashed}.java` || file.endsWith(`/${slashed}.java`)) return {
+			resolved: [file],
+			isExternal: false
+		};
+	}
+	return {
+		resolved: [],
+		isExternal: true
+	};
+}
+function matchRustModuleFile(baseRelPath, allFiles) {
+	const clean = normalizePosixPath(baseRelPath);
+	if (clean) {
+		if (allFiles.has(`${clean}.rs`)) return `${clean}.rs`;
+		if (allFiles.has(`${clean}/mod.rs`)) return `${clean}/mod.rs`;
+	}
+	return null;
+}
+function getCrateSrcDir(manifestDir, allFiles) {
+	const srcPrefix = manifestDir ? `${manifestDir}/src` : "src";
+	for (const file of allFiles) if (file.startsWith(`${srcPrefix}/`)) return srcPrefix;
+	return manifestDir;
+}
+function resolveRustImportTargets(fromPath, specifier, kind, allFiles, cargoManifests) {
+	const clean = specifier.replace(/::\*$/, "").replace(/^::/, "").trim();
+	if (!clean) return {
+		resolved: [],
+		isExternal: false
+	};
+	const fromDir = dirname(fromPath);
+	const fromStem = stem(fromPath).toLowerCase();
+	const isDirRoot = fromStem === "main" || fromStem === "lib" || fromStem === "mod";
+	if (kind === "rust-mod") {
+		const direct = matchRustModuleFile(joinPosix(isDirRoot ? fromDir : joinPosix(fromDir, stem(fromPath)), clean), allFiles);
+		if (direct) return {
+			resolved: [direct],
+			isExternal: false
+		};
+		if (!isDirRoot) {
+			const sibling = matchRustModuleFile(joinPosix(fromDir, clean), allFiles);
+			if (sibling) return {
+				resolved: [sibling],
+				isExternal: false
+			};
+		}
+		return {
+			resolved: [],
+			isExternal: false
+		};
+	}
+	const segs = clean.split("::").filter(Boolean);
+	if (segs.length === 0) return {
+		resolved: [],
+		isExternal: false
+	};
+	const nearestCargo = findNearestCargoManifest(fromPath, cargoManifests);
+	const crateBaseDir = nearestCargo ? getCrateSrcDir(nearestCargo.dir, allFiles) : Array.from(allFiles).some((f) => f.startsWith("src/")) ? "src" : "";
+	const first = segs[0];
+	if (first === "crate" || nearestCargo?.packageNameNorm && first === nearestCargo.packageNameNorm) {
+		const subSegs = segs.slice(1);
+		for (let len = subSegs.length; len >= 1; len -= 1) {
+			const matched = matchRustModuleFile(joinPosix(crateBaseDir, subSegs.slice(0, len).join("/")), allFiles);
+			if (matched && matched !== fromPath) return {
+				resolved: [matched],
+				isExternal: false
+			};
+		}
+		if (subSegs.length === 0) for (const rootFile of ["lib.rs", "main.rs"]) {
+			const candidate = joinPosix(crateBaseDir, rootFile);
+			if (allFiles.has(candidate) && candidate !== fromPath) return {
+				resolved: [candidate],
+				isExternal: false
+			};
+		}
+		return {
+			resolved: [],
+			isExternal: false
+		};
+	}
+	if (first === "self") {
+		const subSegs = segs.slice(1);
+		const selfBase = isDirRoot ? fromDir : joinPosix(fromDir, stem(fromPath));
+		for (let len = subSegs.length; len >= 1; len -= 1) {
+			const matched = matchRustModuleFile(joinPosix(selfBase, subSegs.slice(0, len).join("/")), allFiles);
+			if (matched && matched !== fromPath) return {
+				resolved: [matched],
+				isExternal: false
+			};
+		}
+		return {
+			resolved: [],
+			isExternal: false
+		};
+	}
+	if (first === "super") {
+		let superCount = 0;
+		while (superCount < segs.length && segs[superCount] === "super") superCount += 1;
+		let parentDir = fromDir;
+		const stepsUp = isDirRoot ? superCount : Math.max(0, superCount - 1);
+		for (let s = 0; s < stepsUp; s += 1) parentDir = dirname(parentDir);
+		const subSegs = segs.slice(superCount);
+		for (let len = subSegs.length; len >= 1; len -= 1) {
+			const modRel = subSegs.slice(0, len).join("/");
+			const matched = matchRustModuleFile(joinPosix(parentDir, modRel), allFiles);
+			if (matched && matched !== fromPath) return {
+				resolved: [matched],
+				isExternal: false
+			};
+		}
+		const parentFile = matchRustModuleFile(parentDir, allFiles);
+		if (parentFile && parentFile !== fromPath) return {
+			resolved: [parentFile],
+			isExternal: false
+		};
+		return {
+			resolved: [],
+			isExternal: false
+		};
+	}
+	if (RUST_STDLIB.has(first)) return {
+		resolved: [],
+		isExternal: true
+	};
+	for (const manifest of cargoManifests) if (manifest !== nearestCargo && manifest.packageNameNorm === first) {
+		const sibSrc = getCrateSrcDir(manifest.dir, allFiles);
+		for (const rootFile of ["lib.rs", "main.rs"]) {
+			const candidate = joinPosix(sibSrc, rootFile);
+			if (allFiles.has(candidate) && candidate !== fromPath) return {
+				resolved: [candidate],
+				isExternal: false
+			};
+		}
+	}
+	if (nearestCargo?.declaredCrates.has(first)) return {
+		resolved: [],
+		isExternal: true
+	};
+	const localSibling = matchRustModuleFile(joinPosix(fromDir, first), allFiles);
+	if (localSibling && localSibling !== fromPath) return {
+		resolved: [localSibling],
+		isExternal: false
+	};
+	const crateLocal = matchRustModuleFile(joinPosix(crateBaseDir, first), allFiles);
+	if (crateLocal && crateLocal !== fromPath) return {
+		resolved: [crateLocal],
+		isExternal: false
+	};
+	return {
+		resolved: [],
+		isExternal: true
+	};
+}
+function resolveImportSpecifier(fromPath, specifier, allFiles, language, options) {
 	const cleanSpec = specifier.split("?")[0]?.split("#")[0]?.trim() ?? "";
 	if (!cleanSpec) return {
 		resolved: null,
 		isExternal: false
 	};
 	if (language === "python") return resolvePythonImport(fromPath, cleanSpec, allFiles);
+	if (language === "go") {
+		const res = resolveGoImportTargets(fromPath, cleanSpec, allFiles, parseGoModules(options?.auxiliaryFiles));
+		return {
+			resolved: res.resolved[0] ?? null,
+			isExternal: res.isExternal
+		};
+	}
+	if (language === "java") {
+		const res = resolveJavaImportTargets(fromPath, cleanSpec, allFiles, buildJavaIndex(allFiles));
+		return {
+			resolved: res.resolved[0] ?? null,
+			isExternal: res.isExternal
+		};
+	}
+	if (language === "rust") {
+		const cargoManifests = parseCargoManifests(options?.auxiliaryFiles);
+		const res = resolveRustImportTargets(fromPath, cleanSpec, options?.kind ?? (cleanSpec.includes("::") ? "rust-use" : "rust-mod"), allFiles, cargoManifests);
+		return {
+			resolved: res.resolved[0] ?? null,
+			isExternal: res.isExternal
+		};
+	}
 	let baseCandidate = null;
 	if (cleanSpec.startsWith("@/")) baseCandidate = normalizePosixPath(`src/${cleanSpec.slice(2)}`);
 	else if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../") || cleanSpec === ".") {
@@ -5949,19 +6862,22 @@ function findCyclesTarjan(nodeIds, adjacency) {
 }
 function isTestFile(filePath) {
 	const lower = filePath.toLowerCase();
-	return /(?:^|\/)(?:__tests__|tests?|spec|e2e|cypress|playwright)\//.test(lower) || /\.(?:test|spec)\.[a-z]+$/.test(lower) || /(?:^|\/)test_[^/]+\.py$/.test(lower) || /_test\.py$/.test(lower) || /(?:^|\/)conftest\.py$/.test(lower);
+	const base = basename(filePath);
+	return /(?:^|\/)(?:__tests__|tests?|spec|e2e|cypress|playwright)\//.test(lower) || /\.(?:test|spec)\.[a-z]+$/.test(lower) || /(?:^|\/)test_[^/]+\.py$/.test(lower) || /_test\.(?:py|go|rs)$/.test(lower) || /(?:^|\/)conftest\.py$/.test(lower) || /(?:Test|Tests|IT)\.java$/.test(base);
 }
 function isConfigFile(filePath) {
 	const base = basename(filePath).toLowerCase();
-	return /^(?:vite|vitest|webpack|rollup|esbuild|jest|babel|eslint|prettier|tailwind|postcss|next|nuxt|svelte|astro|tsconfig|jsconfig|drizzle|playwright|cypress)\.config\.[a-z]+$/.test(base) || /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) || /^\.[a-z]+rc\.[a-z]+$/.test(base) || base === "vite-env.d.ts";
+	return /^(?:vite|vitest|webpack|rollup|esbuild|jest|babel|eslint|prettier|tailwind|postcss|next|nuxt|svelte|astro|tsconfig|jsconfig|drizzle|playwright|cypress)\.config\.[a-z]+$/.test(base) || /^(?:setup|settings|wsgi|asgi|gunicorn|celery|alembic|env)\.py$/.test(base) || base === "build.rs" || /^\.[a-z]+rc\.[a-z]+$/.test(base) || base === "vite-env.d.ts";
 }
 function isDeclarationFile(filePath) {
 	return /\.d\.[cm]?ts$/i.test(filePath);
 }
-function isNamedEntryPoint(filePath) {
+function isNamedEntryPoint(filePath, hasEntrySignature = false) {
 	const base = basename(filePath).toLowerCase();
 	const s = stem(filePath).toLowerCase();
 	if (isTestFile(filePath) || isConfigFile(filePath)) return false;
+	if (hasEntrySignature) return true;
+	if (base === "lib.rs" || /(?:^|\/)src\/bin\/[^/]+\.rs$/i.test(filePath)) return true;
 	const entryStems = /* @__PURE__ */ new Set([
 		"main",
 		"index",
@@ -5983,15 +6899,21 @@ function isNamedEntryPoint(filePath) {
 function isBarrelFile(node) {
 	const base = basename(node.path).toLowerCase();
 	if (base === "__init__.py") return true;
-	const isIndex = /^index\.[a-z]+$/.test(base);
+	const isIndexOrMod = /^index\.[a-z]+$/.test(base) || base === "mod.rs";
 	const reExportCount = node.imports.filter((i) => i.kind === "re-export").length;
-	if (isIndex && reExportCount > 0 && node.functions === 0 && node.classes === 0) return true;
+	if (isIndexOrMod && reExportCount > 0 && node.functions === 0 && node.classes === 0) return true;
 	if (reExportCount >= 2 && node.loc <= 40 && node.functions === 0 && node.classes === 0) return true;
 	return false;
 }
-function buildDependencyGraph(files) {
+function buildDependencyGraph(files, options = {}) {
 	const allFileSet = new Set(files.map((f) => f.path));
+	const goModules = parseGoModules(options.auxiliaryFiles);
+	const cargoManifests = parseCargoManifests(options.auxiliaryFiles);
+	const parsedByPath = /* @__PURE__ */ new Map();
+	for (const file of files) parsedByPath.set(file.path, parseSourceFile(file.path, file.content, file.language));
+	const javaIndex = buildJavaIndex(allFileSet, parsedByPath);
 	const nodeMap = /* @__PURE__ */ new Map();
+	const entrySignatureByPath = /* @__PURE__ */ new Map();
 	const adjacency = /* @__PURE__ */ new Map();
 	const reverseAdj = /* @__PURE__ */ new Map();
 	const edges = [];
@@ -5999,14 +6921,32 @@ function buildDependencyGraph(files) {
 	const externalCounts = /* @__PURE__ */ new Map();
 	const builtinCounts = /* @__PURE__ */ new Map();
 	for (const file of files) {
-		const parsed = parseSourceFile(file.path, file.content, file.language);
+		const parsed = parsedByPath.get(file.path);
 		const resolvedImports = [];
 		const externalImports = [];
 		const unresolvedImports = [];
 		const resolvedSet = /* @__PURE__ */ new Set();
 		for (const imp of parsed.imports) {
-			const { resolved, isExternal } = resolveImportSpecifier(file.path, imp.specifier, allFileSet, file.language);
-			if (resolved) {
+			let resolvedList = [];
+			let isExternal = false;
+			if (file.language === "go") {
+				const res = resolveGoImportTargets(file.path, imp.specifier, allFileSet, goModules);
+				resolvedList = res.resolved;
+				isExternal = res.isExternal;
+			} else if (file.language === "java") {
+				const res = resolveJavaImportTargets(file.path, imp.specifier, allFileSet, javaIndex);
+				resolvedList = res.resolved;
+				isExternal = res.isExternal;
+			} else if (file.language === "rust") {
+				const res = resolveRustImportTargets(file.path, imp.specifier, imp.kind, allFileSet, cargoManifests);
+				resolvedList = res.resolved;
+				isExternal = res.isExternal;
+			} else {
+				const res = resolveImportSpecifier(file.path, imp.specifier, allFileSet, file.language);
+				if (res.resolved) resolvedList = [res.resolved];
+				isExternal = res.isExternal;
+			}
+			if (resolvedList.length > 0) for (const resolved of resolvedList) {
 				if (!resolvedSet.has(resolved)) {
 					resolvedSet.add(resolved);
 					resolvedImports.push(resolved);
@@ -6020,8 +6960,9 @@ function buildDependencyGraph(files) {
 						kind: imp.kind
 					});
 				}
-			} else if (isExternal) {
-				const classified = classifyExternalSpecifier(imp.specifier, file.language === "python");
+			}
+			else if (isExternal) {
+				const classified = classifyExternalSpecifier(imp.specifier, file.language, cargoManifests);
 				externalImports.push(classified.isBuiltin ? classified.name : imp.specifier);
 				if (classified.isBuiltin) builtinCounts.set(classified.name, (builtinCounts.get(classified.name) ?? 0) + 1);
 				else externalCounts.set(classified.name, (externalCounts.get(classified.name) ?? 0) + 1);
@@ -6047,6 +6988,7 @@ function buildDependencyGraph(files) {
 			parseNote: parsed.parseNote
 		};
 		nodeMap.set(file.path, metrics);
+		entrySignatureByPath.set(file.path, Boolean(parsed.hasEntrySignature));
 		adjacency.set(file.path, resolvedImports);
 		reverseAdj.set(file.path, []);
 	}
@@ -6076,7 +7018,7 @@ function buildDependencyGraph(files) {
 		const config = isConfigFile(id);
 		const decl = isDeclarationFile(id);
 		const barrel = isBarrelFile(node);
-		const namedEntry = isNamedEntryPoint(id) && nonTestInDegree === 0;
+		const namedEntry = isNamedEntryPoint(id, entrySignatureByPath.get(id) ?? false) && nonTestInDegree === 0;
 		const largeRootUnimported = node.inDegree === 0 && !test && !config && !decl && !barrel && node.loc >= largeEntryThreshold;
 		if (test) roles.push("test");
 		if (config) roles.push("config");
@@ -6300,9 +7242,15 @@ JSON.stringify({
 var reportSourceStore = /* @__PURE__ */ new WeakMap();
 var reportPackageJsonStore = /* @__PURE__ */ new WeakMap();
 var reportAuxiliaryFilesStore = /* @__PURE__ */ new WeakMap();
-var AUXILIARY_AUDIT_FILE_RE = /(?:^|\/)(?:(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$|\.(?:css|scss|sass|less)$/i;
+var AUXILIARY_AUDIT_FILE_RE = /(?:^|\/)(?:go\.mod|cargo\.toml|(?:vite|vitest|tailwind|postcss|eslint)\.config\.[cm]?[jt]s|\.eslintrc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?)$|\.(?:css|scss|sass|less)$/i;
 function isAuxiliaryAuditFile(filePath) {
 	return AUXILIARY_AUDIT_FILE_RE.test(filePath.replace(/\\/g, "/"));
+}
+function auxiliaryAuditPriority(filePath) {
+	const norm = filePath.replace(/\\/g, "/").toLowerCase();
+	if (/(?:^|\/)(?:go\.mod|cargo\.toml)$/.test(norm)) return 0;
+	if (/\.(?:css|scss|sass|less)$/.test(norm)) return 2;
+	return 1;
 }
 function registerReportSources(report, files) {
 	const map = /* @__PURE__ */ new Map();
@@ -6312,17 +7260,23 @@ function registerReportSources(report, files) {
 function registerReportAuxiliaryFiles(report, auxFiles) {
 	if (auxFiles && auxFiles.size > 0) reportAuxiliaryFilesStore.set(report, auxFiles);
 }
+function getReportAuxiliaryFiles(report) {
+	return reportAuxiliaryFilesStore.get(report) ?? /* @__PURE__ */ new Map();
+}
 function registerReportPackageJson(report, rawPackageJson) {
 	if (rawPackageJson && rawPackageJson.trim().length > 0) reportPackageJsonStore.set(report, rawPackageJson);
 }
 // src/analyzer/report.ts
 function buildAnalysisReport(input) {
-	const { graph, cycles, entryPoints, deadCodeCandidates, onboardingOrder } = buildDependencyGraph(input.files);
+	const { graph, cycles, entryPoints, deadCodeCandidates, onboardingOrder } = buildDependencyGraph(input.files, { auxiliaryFiles: input.auxiliaryFiles });
 	const riskScores = computeRiskScores(graph.nodes);
 	const languages = {
 		typescript: 0,
 		javascript: 0,
-		python: 0
+		python: 0,
+		go: 0,
+		java: 0,
+		rust: 0
 	};
 	let totalLoc = 0;
 	for (const node of graph.nodes) {
@@ -6465,6 +7419,7 @@ var LOCKFILES = /* @__PURE__ */ new Set([
 	"pipfile.lock",
 	"uv.lock",
 	"cargo.lock",
+	"go.sum",
 	"composer.lock",
 	"gemfile.lock"
 ]);
@@ -6529,10 +7484,10 @@ function filePriorityScore(path) {
 	const lower = path.toLowerCase();
 	const depth = path.split("/").length - 1;
 	let score = 0;
-	if (lower.startsWith("src/") || lower.startsWith("app/") || lower.startsWith("lib/")) score += 40;
-	else if (lower.startsWith("packages/")) score += 25;
-	if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage)\.[a-z]+$/.test(lower)) score += 35;
-	if (/(?:^|\/)(?:__tests__|tests?|spec|examples?|docs?|scripts?)\//.test(lower) || /\.(?:test|spec)\.[a-z]+$/.test(lower)) score -= 30;
+	if (lower.startsWith("src/") || lower.startsWith("app/") || lower.startsWith("lib/") || lower.startsWith("cmd/") || lower.startsWith("internal/") || lower.startsWith("pkg/")) score += 40;
+	else if (lower.startsWith("packages/") || lower.startsWith("crates/") || lower.startsWith("services/")) score += 25;
+	if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage|lib|application)\.[a-z]+$/.test(lower)) score += 35;
+	if (/(?:^|\/)(?:__tests__|tests?|spec|examples?|docs?|scripts?)\//.test(lower) || /\.(?:test|spec)\.[a-z]+$/.test(lower) || /_test\.(?:py|go|rs)$/.test(lower) || /(?:Test|Tests|IT)\.java$/.test(path)) score -= 30;
 	if (/\.d\.[cm]?ts$/.test(lower)) score -= 20;
 	score -= depth * 2;
 	return score;
@@ -6595,7 +7550,7 @@ async function analyzeLocalEntries(rawEntries, projectLabel, sourceKind, preSkip
 	if (entries.length === 0 && normalizedPreSkipped.length === 0) throw new AnalyzerError("EMPTY_REPO", `Selected ${sourceKind === "local-zip" ? "zip archive" : "folder"} "${displayName}" contains no readable files.`);
 	const skipped = [...normalizedPreSkipped];
 	const candidates = [];
-	const auxiliaryEntries = [];
+	const rawAuxiliaryEntries = [];
 	let packageJsonEntry = null;
 	for (const entry of entries) {
 		if (entry.path === "package.json") {
@@ -6622,15 +7577,10 @@ async function analyzeLocalEntries(rawEntries, projectLabel, sourceKind, preSkip
 		const language = detectLanguage(entry.path);
 		if (!language) {
 			if (isAuxiliaryAuditFile(entry.path)) {
-				if (entry.sizeBytes <= 204800 && auxiliaryEntries.length < 40) {
-					auxiliaryEntries.push(entry);
-					skipped.push({
-						path: entry.path,
-						reason: "Used for dependency audit only"
-					});
-				} else skipped.push({
+				if (entry.sizeBytes <= 204800) rawAuxiliaryEntries.push(entry);
+				else skipped.push({
 					path: entry.path,
-					reason: entry.sizeBytes > 204800 ? `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)` : "Auxiliary audit file cap reached"
+					reason: `Skipped (> 200 KB: ${Math.round(entry.sizeBytes / 1024)} KB)`
 				});
 				continue;
 			}
@@ -6652,7 +7602,17 @@ async function analyzeLocalEntries(rawEntries, projectLabel, sourceKind, preSkip
 			language
 		});
 	}
-	if (candidates.length === 0) throw new AnalyzerError("NO_SUPPORTED_FILES", `No supported JS/TS (.js, .jsx, .ts, .tsx, .mjs) or Python (.py) source files under 200 KB were found in "${displayName}".`);
+	rawAuxiliaryEntries.sort((a, b) => auxiliaryAuditPriority(a.path) - auxiliaryAuditPriority(b.path) || a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path));
+	const auxiliaryEntries = rawAuxiliaryEntries.slice(0, 40);
+	for (const aux of auxiliaryEntries) skipped.push({
+		path: aux.path,
+		reason: "Used for dependency audit only"
+	});
+	for (const overflowAux of rawAuxiliaryEntries.slice(40)) skipped.push({
+		path: overflowAux.path,
+		reason: "Auxiliary audit file cap reached"
+	});
+	if (candidates.length === 0) throw new AnalyzerError("NO_SUPPORTED_FILES", `No supported source files (.ts, .tsx, .js, .jsx, .mjs, .py, .go, .java, .rs) under 200 KB were found in "${displayName}".`);
 	candidates.sort((a, b) => filePriorityScore(b.entry.path) - filePriorityScore(a.entry.path) || a.entry.path.localeCompare(b.entry.path));
 	const notices = [sourceKind === "local-zip" ? "Local zip archive analyzed 100% in your browser — private code never leaves your machine." : "Local folder analyzed 100% in your browser — private code never leaves your machine."];
 	let isPartial = false;
@@ -6776,6 +7736,7 @@ function computePrBlastRadius(report, pr, prFiles) {
 	const removedPaths = new Set(prFiles.filter((f) => f.status === "removed" && detectLanguage(f.path) !== null && !shouldSkipPath(f.path)).map((f) => f.path));
 	const danglingImportersByRemoved = /* @__PURE__ */ new Map();
 	if (removedPaths.size > 0) {
+		const auxiliaryFiles = getReportAuxiliaryFiles(report);
 		for (const removedPath of removedPaths) {
 			danglingImportersByRemoved.set(removedPath, /* @__PURE__ */ new Set());
 			if (!reverseAdj.has(removedPath)) reverseAdj.set(removedPath, /* @__PURE__ */ new Set());
@@ -6783,7 +7744,7 @@ function computePrBlastRadius(report, pr, prFiles) {
 		for (const node of report.graph.nodes) {
 			if (node.unresolvedImports.length === 0) continue;
 			for (const spec of node.unresolvedImports) {
-				const { resolved } = resolveImportSpecifier(node.path, spec, removedPaths, node.language);
+				const { resolved } = resolveImportSpecifier(node.path, spec, removedPaths, node.language, { auxiliaryFiles });
 				if (resolved && removedPaths.has(resolved)) {
 					danglingImportersByRemoved.get(resolved)?.add(node.path);
 					reverseAdj.get(resolved)?.add(node.path);

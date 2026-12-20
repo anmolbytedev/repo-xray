@@ -1,6 +1,18 @@
 import { buildDependencyGraph } from './graph';
 import { computeRiskScores } from './risk';
-import { getSampleShopFiles, SAMPLE_PACKAGE_JSON, SAMPLE_REPO_INFO } from './sample';
+import {
+  getSampleGoFiles,
+  getSampleJavaFiles,
+  getSampleRustFiles,
+  getSampleShopFiles,
+  SAMPLE_CARGO_TOML,
+  SAMPLE_GO_MOD,
+  SAMPLE_GO_REPO_INFO,
+  SAMPLE_JAVA_REPO_INFO,
+  SAMPLE_PACKAGE_JSON,
+  SAMPLE_REPO_INFO,
+  SAMPLE_RUST_REPO_INFO,
+} from './sample';
 import {
   registerReportAuxiliaryFiles,
   registerReportPackageJson,
@@ -30,13 +42,16 @@ export interface BuildReportInput {
 
 export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
   const { graph, cycles, entryPoints, deadCodeCandidates, onboardingOrder } =
-    buildDependencyGraph(input.files);
+    buildDependencyGraph(input.files, { auxiliaryFiles: input.auxiliaryFiles });
   const riskScores = computeRiskScores(graph.nodes);
 
   const languages: Record<SupportedLanguage, number> = {
     typescript: 0,
     javascript: 0,
     python: 0,
+    go: 0,
+    java: 0,
+    rust: 0,
   };
 
   let totalLoc = 0;
@@ -116,7 +131,55 @@ export function buildAnalysisReport(input: BuildReportInput): AnalysisReport {
   return report;
 }
 
-export function analyzeSampleRepo(): AnalysisReport {
+export type SampleRepoSlug =
+  | 'sample/sample-shop'
+  | 'sample/sample-go'
+  | 'sample/sample-java'
+  | 'sample/sample-rust';
+
+export function analyzeSampleRepo(slug: SampleRepoSlug = 'sample/sample-shop'): AnalysisReport {
+  if (slug === 'sample/sample-go') {
+    const files = getSampleGoFiles();
+    return buildAnalysisReport({
+      repo: SAMPLE_GO_REPO_INFO,
+      files,
+      totalTreeFiles: files.length + 1,
+      skipped: [{ path: 'go.mod', reason: 'Used for dependency audit only' }],
+      notices: [
+        'Running on embedded sample-go fixture (offline Go demo with 1 circular package import and 1 dead-code candidate).',
+      ],
+      isPartial: false,
+      auxiliaryFiles: new Map([['go.mod', SAMPLE_GO_MOD]]),
+    });
+  }
+  if (slug === 'sample/sample-java') {
+    const files = getSampleJavaFiles();
+    return buildAnalysisReport({
+      repo: SAMPLE_JAVA_REPO_INFO,
+      files,
+      totalTreeFiles: files.length,
+      skipped: [],
+      notices: [
+        'Running on embedded sample-java fixture (offline Java demo with 1 circular class dependency and 1 dead-code candidate).',
+      ],
+      isPartial: false,
+    });
+  }
+  if (slug === 'sample/sample-rust') {
+    const files = getSampleRustFiles();
+    return buildAnalysisReport({
+      repo: SAMPLE_RUST_REPO_INFO,
+      files,
+      totalTreeFiles: files.length + 1,
+      skipped: [{ path: 'Cargo.toml', reason: 'Used for dependency audit only' }],
+      notices: [
+        'Running on embedded sample-rust fixture (offline Rust demo with 1 circular module import and 1 dead-code candidate).',
+      ],
+      isPartial: false,
+      auxiliaryFiles: new Map([['Cargo.toml', SAMPLE_CARGO_TOML]]),
+    });
+  }
+
   const files = getSampleShopFiles();
   return buildAnalysisReport({
     repo: SAMPLE_REPO_INFO,

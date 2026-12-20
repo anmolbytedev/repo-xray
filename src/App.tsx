@@ -126,19 +126,37 @@ export default function App() {
     });
   }, []);
 
+  const normalizeSampleSlug = (
+    raw: string
+  ): 'sample/sample-shop' | 'sample/sample-go' | 'sample/sample-java' | 'sample/sample-rust' | null => {
+    const clean = raw.trim().toLowerCase();
+    if (clean === 'sample/sample-shop' || clean === 'sample-shop') return 'sample/sample-shop';
+    if (clean === 'sample/sample-go' || clean === 'sample-go') return 'sample/sample-go';
+    if (clean === 'sample/sample-java' || clean === 'sample-java') return 'sample/sample-java';
+    if (clean === 'sample/sample-rust' || clean === 'sample-rust') return 'sample/sample-rust';
+    return null;
+  };
+
   const runSampleAnalysis = useCallback(
-    async (focusPath?: string) => {
+    async (
+      focusPath?: string,
+      sampleSlug:
+        | 'sample/sample-shop'
+        | 'sample/sample-go'
+        | 'sample/sample-java'
+        | 'sample/sample-rust' = 'sample/sample-shop'
+    ) => {
       const gen = cancelActiveAnalysis();
       setHasInputError(false);
-      setRepoInput('sample/sample-shop');
+      setRepoInput(sampleSlug);
       const { analyzeSampleRepo } = await import('./analyzer/report');
       if (gen !== analysisGenRef.current) return;
-      const report = analyzeSampleRepo();
+      const report = analyzeSampleRepo(sampleSlug);
       setHistory(saveHistoryEntry(report));
       // Do NOT auto-select or dim nodes on report load unless explicitly clicked from preview
       setSelectedPath(focusPath ?? null);
       setView({ status: 'ready', report, prBlast: null });
-      updateShareQueryParams({ repoParam: 'sample/sample-shop' });
+      updateShareQueryParams({ repoParam: sampleSlug });
     },
     [cancelActiveAnalysis]
   );
@@ -164,8 +182,9 @@ export default function App() {
         void runSamplePrAnalysis();
         return;
       }
-      if (lower === 'sample/sample-shop' || lower === 'sample-shop') {
-        void runSampleAnalysis();
+      const matchedSample = normalizeSampleSlug(trimmed);
+      if (matchedSample) {
+        void runSampleAnalysis(undefined, matchedSample);
         return;
       }
 
@@ -509,11 +528,9 @@ export default function App() {
 
     const repoParam = params.get('repo')?.trim();
     if (!repoParam) return;
-    if (
-      repoParam.toLowerCase() === 'sample/sample-shop' ||
-      repoParam.toLowerCase() === 'sample-shop'
-    ) {
-      void runSampleAnalysis();
+    const matchedSample = normalizeSampleSlug(repoParam);
+    if (matchedSample) {
+      void runSampleAnalysis(undefined, matchedSample);
     } else {
       setRepoInput(repoParam);
       void runGitHubAnalysis(repoParam);
@@ -550,7 +567,7 @@ export default function App() {
 
   const handleSelectFromHistoryOrExample = (fullName: string, isSample: boolean) => {
     if (isSample) {
-      void runSampleAnalysis();
+      void runSampleAnalysis(undefined, normalizeSampleSlug(fullName) ?? 'sample/sample-shop');
     } else {
       void runGitHubAnalysis(fullName);
     }
@@ -598,7 +615,7 @@ export default function App() {
       url.searchParams.delete('repo');
     } else {
       const param = report.repo.isSample
-        ? 'sample/sample-shop'
+        ? report.repo.fullName
         : report.repo.analyzedBranch !== report.repo.defaultBranch
           ? `${report.repo.fullName}/tree/${report.repo.analyzedBranch}`
           : report.repo.fullName;

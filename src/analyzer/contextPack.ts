@@ -98,6 +98,9 @@ function fenceLanguage(language: string): string {
   if (language === 'typescript') return 'ts';
   if (language === 'javascript') return 'js';
   if (language === 'python') return 'py';
+  if (language === 'go') return 'go';
+  if (language === 'java') return 'java';
+  if (language === 'rust') return 'rust';
   return '';
 }
 
@@ -163,9 +166,18 @@ export function buildAiContextPack(
   lines.push(
     `- **Scope:** ${report.summary.analyzedFiles} files analyzed (${report.summary.totalLoc.toLocaleString()} LOC, ${report.summary.totalEdges} internal edges)`
   );
-  lines.push(
-    `- **Languages:** TypeScript ${report.summary.languages.typescript}, JavaScript ${report.summary.languages.javascript}, Python ${report.summary.languages.python}`
-  );
+  const langSummary = [
+    ['TypeScript', report.summary.languages.typescript],
+    ['JavaScript', report.summary.languages.javascript],
+    ['Python', report.summary.languages.python],
+    ['Go', report.summary.languages.go],
+    ['Java', report.summary.languages.java],
+    ['Rust', report.summary.languages.rust],
+  ]
+    .filter(([, count]) => Number(count) > 0)
+    .map(([label, count]) => `${label} ${count}`)
+    .join(', ');
+  lines.push(`- **Languages:** ${langSummary || 'None'}`);
   if (report.repo.description) {
     lines.push(`- **Description:** ${report.repo.description}`);
   }

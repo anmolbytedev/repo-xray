@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { detectLanguage } from './parse';
 import { buildAnalysisReport } from './report';
-import { isAuxiliaryAuditFile } from './sourceStore';
+import { auxiliaryAuditPriority, isAuxiliaryAuditFile } from './sourceStore';
 import {
   AnalyzerError,
   MAX_ANALYZED_FILES,
@@ -84,6 +84,7 @@ const LOCKFILES = new Set([
   'pipfile.lock',
   'uv.lock',
   'cargo.lock',
+  'go.sum',
   'composer.lock',
   'gemfile.lock',
 ]);
@@ -145,17 +146,33 @@ function filePriorityScore(path: string): number {
   const depth = path.split('/').length - 1;
   let score = 0;
 
-  if (lower.startsWith('src/') || lower.startsWith('app/') || lower.startsWith('lib/')) {
+  if (
+    lower.startsWith('src/') ||
+    lower.startsWith('app/') ||
+    lower.startsWith('lib/') ||
+    lower.startsWith('cmd/') ||
+    lower.startsWith('internal/') ||
+    lower.startsWith('pkg/')
+  ) {
     score += 40;
-  } else if (lower.startsWith('packages/')) {
+  } else if (
+    lower.startsWith('packages/') ||
+    lower.startsWith('crates/') ||
+    lower.startsWith('services/')
+  ) {
     score += 25;
   }
 
-  if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage)\.[a-z]+$/.test(lower)) {
+  if (/(?:^|\/)(?:main|index|app|server|cli|__main__|manage|lib|application)\.[a-z]+$/.test(lower)) {
     score += 35;
   }
 
-  if (/(?:^|\/)(?:__tests__|tests?|spec|examples?|docs?|scripts?)\//.test(lower) || /\.(?:test|spec)\.[a-z]+$/.test(lower)) {
+  if (
+    /(?:^|\/)(?:__tests__|tests?|spec|examples?|docs?|scripts?)\//.test(lower) ||
+    /\.(?:test|spec)\.[a-z]+$/.test(lower) ||
+    /_test\.(?:py|go|rs)$/.test(lower) ||
+    /(?:Test|Tests|IT)\.java$/.test(path)
+  ) {
     score -= 30;
   }
 
@@ -587,7 +604,7 @@ export async function analyzeGitHubRepoTarget(
   const hasRootPackageJson = blobs.some(
     (b) => b.path === 'package.json' && (b.size ?? 0) <= MAX_FILE_SIZE_BYTES
   );
-  const auxiliaryCandidates: string[] = [];
+  const rawAuxiliaryCandidates: string[] = [];
 
   for (const blob of blobs) {
     const skipReason = shouldSkipPath(blob.path);
@@ -610,16 +627,12 @@ export async function analyzeGitHubRepoTarget(
         continue;
       }
       if (isAuxiliaryAuditFile(blob.path)) {
-        if (sizeBytes <= MAX_FILE_SIZE_BYTES && auxiliaryCandidates.length < 30) {
-          auxiliaryCandidates.push(blob.path);
-          skipped.push({ path: blob.path, reason: 'Used for dependency audit only' });
+        if (sizeBytes <= MAX_FILE_SIZE_BYTES) {
+          rawAuxiliaryCandidates.push(blob.path);
         } else {
           skipped.push({
             path: blob.path,
-            reason:
-              sizeBytes > MAX_FILE_SIZE_BYTES
-                ? `Skipped (> 200 KB: ${Math.round(sizeBytes / 1024)} KB)`
-                : 'Auxiliary audit file cap reached',
+            reason: `Skipped (> 200 KB: ${Math.round(sizeBytes / 1024)} KB)`,
           });
         }
         continue;
@@ -639,10 +652,24 @@ export async function analyzeGitHubRepoTarget(
     candidates.push({ path: blob.path, sizeBytes, language });
   }
 
+  rawAuxiliaryCandidates.sort(
+    (a, b) =>
+      auxiliaryAuditPriority(a) - auxiliaryAuditPriority(b) ||
+      a.split('/').length - b.split('/').length ||
+      a.localeCompare(b)
+  );
+  const auxiliaryCandidates = rawAuxiliaryCandidates.slice(0, 30);
+  for (const auxPath of auxiliaryCandidates) {
+    skipped.push({ path: auxPath, reason: 'Used for dependency audit only' });
+  }
+  for (const overflowAux of rawAuxiliaryCandidates.slice(30)) {
+    skipped.push({ path: overflowAux, reason: 'Auxiliary audit file cap reached' });
+  }
+
   if (candidates.length === 0) {
     throw new AnalyzerError(
       'NO_SUPPORTED_FILES',
-      `No supported JS/TS (.js, .jsx, .ts, .tsx, .mjs) or Python (.py) source files under 200 KB were found in "${meta.full_name}".`
+      `No supported source files (.ts, .tsx, .js, .jsx, .mjs, .py, .go, .java, .rs) under 200 KB were found in "${meta.full_name}".`
     );
   }
 

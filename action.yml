@@ -1,0 +1,196 @@
+name: 'Repo X-Ray'
+description: 'Auto-updating dependency health badge and sticky PR blast-radius comment powered by Repo X-Ray.'
+author: 'anmolbytedev'
+
+branding:
+  icon: 'activity'
+  color: 'blue'
+
+inputs:
+  path:
+    description: 'Directory to analyze relative to the repository root.'
+    required: false
+    default: '.'
+  fail-on-cycle:
+    description: 'Fail the workflow if any circular dependency is detected (true/false).'
+    required: false
+    default: 'false'
+  fail-on-grade-below:
+    description: 'Optional minimum health grade (A, B, C, D, or F). Fails if score drops below it.'
+    required: false
+    default: ''
+  comment-on-pr:
+    description: 'Post or update a single sticky PR comment with blast radius on pull_request events (true/false).'
+    required: false
+    default: 'true'
+  badge-path:
+    description: 'Output path for the generated SVG health badge (summary JSON is written alongside it as summary.json).'
+    required: false
+    default: '.repo-xray/badge.svg'
+
+outputs:
+  grade:
+    description: 'Letter health grade (A, B, C, D, or F).'
+    value: ${{ steps.run_push.outputs.grade || steps.run_pr.outputs.grade }}
+  score:
+    description: 'Numeric health score (0-100).'
+    value: ${{ steps.run_push.outputs.score || steps.run_pr.outputs.score }}
+  cycles:
+    description: 'Number of circular dependency groups detected.'
+    value: ${{ steps.run_push.outputs.cycles || steps.run_pr.outputs.cycles }}
+  dead-candidates:
+    description: 'Number of unreferenced dead-code candidate files.'
+    value: ${{ steps.run_push.outputs.dead-candidates || steps.run_pr.outputs.dead-candidates }}
+  high-risk:
+    description: 'Number of high-risk files (score 65-100).'
+    value: ${{ steps.run_push.outputs.high-risk || steps.run_pr.outputs.high-risk }}
+  affected-files:
+    description: 'Number of downstream files affected by a pull request (pull_request events only).'
+    value: ${{ steps.run_pr.outputs.affected-files || '0' }}
+  badge-path:
+    description: 'Path to the generated SVG badge (push events).'
+    value: ${{ inputs.badge-path }}
+  summary-path:
+    description: 'Path to the generated summary JSON file (push events).'
+    value: ${{ steps.run_push.outputs.summary-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Check commit loop guard (push)
+      id: loop_guard
+      if: github.event_name == 'push'
+      shell: bash
+      env:
+        GITHUB_ACTOR: ${{ github.actor }}
+        COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        XRAY_CLI: ${{ github.action_path }}/scripts/xray.mjs
+      run: |
+        node "$XRAY_CLI" should-skip-commit
+
+    - name: Analyze repo, generate badge and summary (push)
+      id: run_push
+      if: github.event_name != 'pull_request' && steps.loop_guard.outputs.skip != 'true'
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_BADGE_PATH: ${{ inputs.badge-path }}
+        INPUT_FAIL_ON_CYCLE: ${{ inputs.fail-on-cycle }}
+        INPUT_FAIL_ON_GRADE_BELOW: ${{ inputs.fail-on-grade-below }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        XRAY_CLI: ${{ github.action_path }}/scripts/xray.mjs
+      run: |
+        SUMMARY_DIR="$(dirname "$INPUT_BADGE_PATH")"
+        SUMMARY_PATH="${SUMMARY_DIR}/summary.json"
+        ARGS=(
+          analyze
+          --path "$INPUT_PATH"
+          --repo "$GITHUB_REPOSITORY"
+          --out-badge "$INPUT_BADGE_PATH"
+          --out-summary "$SUMMARY_PATH"
+        )
+        if [ "$INPUT_FAIL_ON_CYCLE" = "true" ]; then
+          ARGS+=(--fail-on-cycle)
+        fi
+        if [ -n "$INPUT_FAIL_ON_GRADE_BELOW" ]; then
+          ARGS+=(--fail-on-grade-below "$INPUT_FAIL_ON_GRADE_BELOW")
+        fi
+        node "$XRAY_CLI" "${ARGS[@]}"
+
+    - name: Commit updated badge and summary if changed (push)
+      if: github.event_name == 'push' && steps.loop_guard.outputs.skip != 'true' && success()
+      shell: bash
+      env:
+        INPUT_BADGE_PATH: ${{ inputs.badge-path }}
+        GITHUB_REF_NAME: ${{ github.ref_name }}
+      run: |
+        SUMMARY_PATH="$(dirname "$INPUT_BADGE_PATH")/summary.json"
+        git add -- "$INPUT_BADGE_PATH" "$SUMMARY_PATH"
+        if git diff --cached --quiet -- "$INPUT_BADGE_PATH" "$SUMMARY_PATH"; then
+          echo "Repo X-Ray badge and summary are unchanged; skipping commit."
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit -m "chore: update Repo X-Ray health badge [skip ci]"
+        git push origin "HEAD:${GITHUB_REF_NAME}"
+
+    - name: Compute PR blast radius and update sticky comment
+      id: run_pr
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        INPUT_FAIL_ON_CYCLE: ${{ inputs.fail-on-cycle }}
+        INPUT_FAIL_ON_GRADE_BELOW: ${{ inputs.fail-on-grade-below }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        XRAY_CLI: ${{ github.action_path }}/scripts/xray.mjs
+      run: |
+        set -euo pipefail
+        BASE_WORKTREE="$RUNNER_TEMP/repo-xray-base-${PR_NUMBER}"
+        cleanup() {
+          if [ -d "$BASE_WORKTREE" ]; then
+            git worktree remove --force "$BASE_WORKTREE" >/dev/null 2>&1 || rm -rf "$BASE_WORKTREE"
+          fi
+        }
+        trap cleanup EXIT
+
+        if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+          git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" || git fetch --no-tags --depth=1 origin "$PR_BASE_REF"
+        fi
+        git worktree add --detach "$BASE_WORKTREE" "$PR_BASE_SHA"
+
+        TARGET_HEAD="$INPUT_PATH"
+        TARGET_BASE="$(node -e 'const p=require("node:path");const b=p.resolve(process.argv[1]);const t=p.resolve(b,process.argv[2]);if(t!==b&&!t.startsWith(b+p.sep)){throw new Error("path escapes repository");}console.log(t);' "$BASE_WORKTREE" "$INPUT_PATH")"
+        if [ ! -d "$TARGET_BASE" ]; then
+          TARGET_BASE="$BASE_WORKTREE"
+        fi
+
+        ARGS=(
+          pr-comment
+          --path "$TARGET_HEAD"
+          --base-path "$TARGET_BASE"
+          --repo "$GITHUB_REPOSITORY"
+          --pr-number "$PR_NUMBER"
+          --pr-title "$PR_TITLE"
+          --pr-url "$PR_URL"
+          --base-ref "$PR_BASE_REF"
+          --head-ref "$PR_HEAD_REF"
+          --head-sha "$PR_HEAD_SHA"
+          --diff-base "$PR_BASE_SHA"
+          --out-markdown "$RUNNER_TEMP/repo-xray-pr-comment.md"
+        )
+        if [ "$INPUT_COMMENT_ON_PR" = "true" ]; then
+          if [ "$PR_HEAD_FORK" = "true" ]; then
+            echo "::notice::Skipping PR comment post on fork pull request (GITHUB_TOKEN is read-only)."
+          else
+            ARGS+=(--post)
+          fi
+        fi
+        if [ "$INPUT_FAIL_ON_CYCLE" = "true" ]; then
+          ARGS+=(--fail-on-cycle)
+        fi
+        if [ -n "$INPUT_FAIL_ON_GRADE_BELOW" ]; then
+          ARGS+=(--fail-on-grade-below "$INPUT_FAIL_ON_GRADE_BELOW")
+        fi
+
+        node "$XRAY_CLI" "${ARGS[@]}"
+        if [ -f "$RUNNER_TEMP/repo-xray-pr-comment.md" ]; then
+          cat "$RUNNER_TEMP/repo-xray-pr-comment.md" >> "$GITHUB_STEP_SUMMARY" || true
+        fi

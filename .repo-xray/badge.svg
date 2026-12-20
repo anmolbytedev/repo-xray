@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="279" height="22" role="img" aria-label="Repo X-Ray: Grade A (98/100) · 0 cycles">
+  <title>Repo X-Ray: Grade A (98/100) · 0 cycles</title>
+  <clipPath id="r">
+    <rect width="279" height="22" rx="4" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="86" height="22" fill="#10131A"/>
+    <rect x="86" width="193" height="22" fill="#34D399"/>
+    <rect width="279" height="22" fill="none" stroke="#1F2632" stroke-width="1"/>
+  </g>
+  <g fill="#E6EAF2" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" font-weight="600">
+    <text x="43" y="15">Repo X-Ray</text>
+    <text x="183" y="15" fill="#0A0C10">Grade A (98/100) · 0 cycles</text>
+  </g>
+</svg>

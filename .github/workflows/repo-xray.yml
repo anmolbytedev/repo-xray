@@ -1,0 +1,35 @@
+name: Repo X-Ray
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Only push events receive contents: write (to commit updated badge + summary).
+  health-badge:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          badge-path: .repo-xray/badge.svg
+          fail-on-cycle: 'false'
+
+  # Only pull_request events receive pull-requests: write (to update the sticky comment).
+  pr-blast-radius:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          comment-on-pr: 'true'
+          fail-on-cycle: 'false'

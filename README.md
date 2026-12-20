@@ -1,6 +1,7 @@
 # Repo X-Ray
 
 [![CI](https://github.com/anmolbytedev/repo-xray/actions/workflows/ci.yml/badge.svg)](https://github.com/anmolbytedev/repo-xray/actions/workflows/ci.yml)
+[![Repo X-Ray Health](./.repo-xray/badge.svg)](https://repo-xray.pages.dev/?repo=anmolbytedev/repo-xray)
 [![License: MIT](https://img.shields.io/badge/License-MIT-zinc.svg)](./LICENSE)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-repo--xray.pages.dev-38bdf8)](https://repo-xray.pages.dev/)
 
@@ -80,6 +81,81 @@ Repo X-Ray builds to static assets (`dist/`) and auto-deploys from GitHub `main`
 | **Root directory** | `/` |
 | **Node version** | `22` (`.node-version`) |
 | **Environment variables** | None required (`CF_PAGES_COMMIT_SHA` injected automatically by Cloudflare Pages) |
+
+---
+
+## GitHub Action (Auto-Updating Badge & PR Blast Radius)
+
+Run Repo X-Ray directly inside your repository using the built-in zero-dependency GitHub Action (`GITHUB_TOKEN` only — no PAT or external secrets required). It reuses the exact same `src/analyzer` core offline against your checkout.
+
+### Quick Copy-Paste Workflow (5 lines)
+
+```yaml
+on: [push, pull_request]
+permissions: { contents: write, pull-requests: write }
+jobs:
+  xray:
+    runs-on: ubuntu-latest
+    steps: [{ uses: actions/checkout@v4 }, { uses: anmolbytedev/repo-xray@main }]
+```
+
+### Restricting Permissions (Recommended)
+
+Split push and pull-request jobs so `contents: write` is granted **only** for committing the updated badge on pushes to your default branch, and `pull-requests: write` is granted **only** for updating the single sticky PR comment (see this repository's own dogfood workflow at [`.github/workflows/repo-xray.yml`](./.github/workflows/repo-xray.yml)):
+
+```yaml
+name: Repo X-Ray
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+jobs:
+  health-badge:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anmolbytedev/repo-xray@main
+  pr-blast-radius:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anmolbytedev/repo-xray@main
+```
+
+- **No commit loops:** On `push`, badge/summary commits use `[skip ci]` and the action automatically skips commits authored by `github-actions[bot]` or containing `[skip ci]`. It commits only when `.repo-xray/badge.svg` or `.repo-xray/summary.json` actually changed (timestamps are omitted from `summary.json`).
+- **One sticky PR comment:** On `pull_request`, the action finds its existing comment via the hidden `<!-- repo-xray-pr-blast -->` marker and updates it in place instead of posting duplicates. Fork PRs automatically skip posting when `GITHUB_TOKEN` is read-only.
+- **No PAT required:** Both features work with GitHub's default per-job `GITHUB_TOKEN`.
+
+### Badge Markdown
+
+```markdown
+[![Repo X-Ray Health](./.repo-xray/badge.svg)](https://repo-xray.pages.dev/?repo=OWNER/REPO)
+```
+
+### Action Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `path` | `.` | Subdirectory to analyze relative to the repository root. |
+| `fail-on-cycle` | `false` | Fail the job if any circular dependency is detected (`true`/`false`). |
+| `fail-on-grade-below` | *(optional)* | Minimum health grade (`A`, `B`, `C`, `D`, or `F`). Fails if score drops below it. |
+| `comment-on-pr` | `true` | Post or update the sticky blast-radius comment on `pull_request` events. |
+| `badge-path` | `.repo-xray/badge.svg` | Output path for the SVG badge (`summary.json` is written alongside it). |
+
+### Local CLI Usage
+
+```bash
+npm run build:action
+node scripts/xray.mjs analyze --path . --repo owner/repo \
+  --out-badge .repo-xray/badge.svg \
+  --out-summary .repo-xray/summary.json
+```
 
 ---
 

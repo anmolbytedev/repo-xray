@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "repo": "anmolbytedev/repo-xray",
+  "grade": "A",
+  "score": 98,
+  "cycleCount": 0,
+  "filesInCycles": 0,
+  "deadCodeCandidateCount": 2,
+  "highRiskCount": 0,
+  "mediumRiskCount": 5,
+  "lowRiskCount": 42,
+  "analyzedFiles": 47,
+  "totalEdges": 152,
+  "totalLoc": 15186,
+  "summaryLine": "0 cycles · 2 dead · 0 high-risk",
+  "cycles": []
+}

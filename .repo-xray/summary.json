@@ -7,11 +7,11 @@
   "filesInCycles": 0,
   "deadCodeCandidateCount": 4,
   "highRiskCount": 0,
-  "mediumRiskCount": 5,
+  "mediumRiskCount": 6,
   "lowRiskCount": 47,
-  "analyzedFiles": 52,
-  "totalEdges": 164,
-  "totalLoc": 16157,
+  "analyzedFiles": 53,
+  "totalEdges": 165,
+  "totalLoc": 18395,
   "summaryLine": "0 cycles · 4 dead · 0 high-risk",
   "cycles": []
 }
